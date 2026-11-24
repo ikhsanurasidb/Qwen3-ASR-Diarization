@@ -2,7 +2,11 @@
 
 **Hasil akhir** berupa pipeline yang menerima WAV episode utuh dan menghasilkan transkrip berlabel pembicara, RTTM, serta bukti kualitas dan biaya komputasi. Penelitian membandingkan tiga representasi encoder (RQ1), mengukur manfaat speaker cache saat pembicara kembali setelah jeda panjang (RQ2), dan membandingkan sistem bersama dengan baseline modular (RQ3).
 
-Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi_Qwen3_ASR_1_7B.pdf). Nomor halaman di bawah merujuk ke [Panduan Pengerjaan Proyek](Panduan_Pengerjaan_Proyek_Qwen3_ASR_1_7B%20%282%29.pdf). Seluruh tiket berstatus terbuka.
+Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi_Qwen3_ASR_1_7B.pdf). Nomor halaman di bawah merujuk ke [Panduan Pengerjaan Proyek](Panduan_Pengerjaan_Proyek_Qwen3_ASR_1_7B%20%282%29.pdf). Status tiket implementasi dicatat di bagian status terkini.
+
+## Status pengerjaan
+
+- **Selesai:** A01 fondasi paket dan CLI, A02 kontrak data, fixture dan validator, A03 protokol penelitian serta tabel hasil kosong.
 
 ## Lingkungan dan cara mengambil tiket
 

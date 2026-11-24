@@ -1,0 +1,50 @@
+# Protokol eksperimen dan format tabel hasil
+
+Dokumen ini membekukan desain analisis awal dari Outline Bab III–IV dan Panduan hlm. 17–22. Nilai hyperparameter yang ditandai **usulan awal** harus dipilih pada train/dev dan dicatat sebelum test dibuka.
+
+## RQ1 — Representasi encoder
+
+Bandingkan fitur Qwen blok 24, blok 14, dan weighted sum blok 8, 12, 16, 20, 24. Untuk setiap kandidat, latih adapter 1024→192, Transformer diarization dan classifier empat slot dengan seed, anggaran update, data, state dan kebijakan validasi sebanding. Weighted sum memakai lima logit scalar yang di-softmax. Bekukan Qwen dan pertahankan mode eval.
+
+Seleksi checkpoint/threshold hanya memakai DER korpus gold dev dengan collar 0 s. Grid threshold 0.40/0.50/0.60 adalah usulan awal. Tetapkan aturan seri sebelum run, misalnya checkpoint lebih awal lalu threshold yang paling dekat ke 0.50. Bekukan ketiga checkpoint untuk RQ1 test. Jangan memilih ulang berdasarkan test.
+
+## RQ2 — Speaker cache untuk pembicara yang kembali
+
+Pakai bobot pemenang dev yang sama dan bandingkan FIFO+speaker cache dengan FIFO saja. Satu-satunya perubahan adalah pemakaian speaker cache. Pertahankan kapasitas FIFO, right context, batas blok, threshold dan semua bobot. Reset state di awal episode dan teruskan state sampai akhir episode.
+
+Untuk analisis peristiwa, cari giliran referensi saat jarak dari akhir giliran sebelumnya oleh pembicara yang sama melebihi `fifo_frames × 0.08 s`. Gunakan satu pemetaan slot/referensi per episode dari DER collar 0 s. Pilih slot dengan durasi aktif terbesar selama giliran. Laporkan benar, salah-slot dan missed. Laporkan salah-slot per giliran kembali yang terdeteksi dan missed per seluruh giliran kembali. Tandai ambiguitas overlap dan seri.
+
+## RQ3 — Sistem usulan dan baseline modular
+
+Bandingkan sistem usulan terpilih dengan Qwen3-ASR-1.7B + NeMo Streaming Sortformer v2.1 utuh. Samakan audio, ASR/decoding, alignment Scicom, atribusi rata-rata probabilitas, dtype, perangkat dan kebijakan pemuatan bobot. Ukur RTF episode dari total waktu/durasi dan peak VRAM per episode. Benchmark utama dimulai dari WAV lokal dan mencakup decode, ekstraksi fitur, ASR, diarization, alignment, atribusi serta keluaran. Warm-up di luar test. Sinkronkan CUDA sebelum dan sesudah timer, reset peak allocator, jalankan pipeline bergantian. Bila memakai NVML, simpan interval polling dan baseline idle.
+
+## Split, anotasi dan skoring
+
+Tetapkan split menurut komponen graf episode–person_id agar satu orang tidak muncul pada lebih dari satu partisi. Pilih enam episode gold test sebelum pemodelan dan jangan gunakan untuk threshold atau checkpoint. Laporkan jumlah episode, jam, identitas dan alasan eksklusi pada setiap partisi.
+
+Gold mencakup transkrip per giliran, identitas pembicara dan batas waktu. Simpan atribusi sumber label (`teacher`, `human`, `aligner`, `imported`) terpisah dari waktu yang telah diverifikasi manusia. Tetapkan normalisasi teks untuk kapitalisasi, tanda baca, angka dan filler pada dev. Keluarkan tag `[OVERLAP]` dari input scorer.
+
+Hitung DER dengan UEM episode, `skip_overlap=False`, collar utama 0 s dan collar pendamping 0.25 s. Lakukan pemetaan hipotesis/referensi per episode. DER korpus adalah jumlah miss+false alarm+confusion dibagi jumlah speaker-seconds referensi. Hitung WER/cpWER korpus dengan menjumlahkan kesalahan lalu membaginya dengan total kata referensi. cpWER mengoptimalkan permutasi pembicara sekali per episode. Simpan pembilang, penyebut dan scorer version agar angka dapat dihitung ulang.
+
+## Tabel Bab IV — template
+
+Lengkapi per episode lalu agregasi dengan rumus korpus di atas. Jangan isi angka perkiraan.
+
+| RQ | Kondisi | Episode | DER collar 0 | DER collar .25 | WER | cpWER | RTF | Peak VRAM GiB | Run ID |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| RQ1 | block24 | | | | | | | | |
+| RQ1 | block14 | | | | | | | | |
+| RQ1 | weighted | | | | | | | | |
+| RQ2 | FIFO + speaker cache | | | | | | | | |
+| RQ2 | FIFO only | | | | | | | | |
+| RQ3 | proposed system | | | | | | | | |
+| RQ3 | modular baseline | | | | | | | | |
+
+| Analisis RQ2 | Total giliran kembali | Terdeteksi | Benar | Salah-slot | Missed | Salah-slot / terdeteksi | Missed / total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| FIFO + speaker cache | | | | | | | |
+| FIFO only | | | | | | | |
+
+## Reproducibility record
+
+Setiap baris hasil merujuk ke run ID dan menyimpan git revision, episode/audio hash, split manifest hash, seed, model revision, konfigurasi efektif, versi dependency/scorer, mesin, GPU/driver, dtype, backend attention, durasi audio, waktu per tahap, warm-up dan metode pengukuran VRAM. Pisahkan hasil fixture CPU dari pengukuran GPU.
