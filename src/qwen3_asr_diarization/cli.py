@@ -1,12 +1,23 @@
-"""Command-line environment checks for the research pipeline."""
+"""Command-line entry point for environment checks and data validation."""
 
 from __future__ import annotations
 
 import argparse
 import importlib.metadata
-import shutil
+import json
 import subprocess
+import shutil
 import sys
+from pathlib import Path
+
+from qwen3_asr_diarization.contracts import (
+    ContractError,
+    load_intervals,
+    load_manifest,
+    load_uem,
+    load_words,
+    validate_run_metadata,
+)
 
 
 def _doctor(check_gpu: bool) -> int:
@@ -14,7 +25,8 @@ def _doctor(check_gpu: bool) -> int:
     failed = False
     for executable in ("ffmpeg", "ffprobe"):
         location = shutil.which(executable)
-        print(f"{executable}: {location or 'not found'}")
+        status = location if location else "not found"
+        print(f"{executable}: {status}")
         failed |= location is None
         if location:
             result = subprocess.run(
@@ -49,6 +61,58 @@ def _doctor(check_gpu: bool) -> int:
     return int(failed)
 
 
+def _validate_manifest(manifest_path: Path, audio_root: Path) -> int:
+    try:
+        records = load_manifest(manifest_path, audio_root=audio_root)
+    except (OSError, json.JSONDecodeError, ContractError) as exc:
+        print(f"Invalid manifest: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"Manifest valid: {len(records)} episode(s)")
+    return 0
+
+
+def _validate_annotations(manifest_path: Path, intervals_path: Path) -> int:
+    try:
+        episodes = load_manifest(manifest_path)
+        intervals = load_intervals(intervals_path, episodes)
+    except (OSError, json.JSONDecodeError, ContractError) as exc:
+        print(f"Invalid annotations: {exc}", file=sys.stderr)
+        return 1
+    print(f"Annotations valid: {len(episodes)} episode(s), {len(intervals)} interval(s)")
+    return 0
+
+
+def _validate_experiment_bundle(
+    manifest_path: Path,
+    intervals_path: Path,
+    uem_path: Path,
+    words_path: Path,
+    metadata_path: Path,
+) -> int:
+    try:
+        episodes = load_manifest(manifest_path)
+        intervals = load_intervals(intervals_path, episodes)
+        uem_regions = load_uem(uem_path, episodes)
+        words = load_words(words_path, episodes)
+        metadata = validate_run_metadata(metadata_path)
+        episode_ids = {episode.episode_id for episode in episodes}
+        if any(interval.episode_id not in episode_ids for interval in intervals):
+            raise ContractError("annotation references an unknown episode")
+        if metadata["status"] == "complete" and not metadata["artifacts"]:
+            raise ContractError("complete run metadata must list at least one artifact")
+    except (OSError, json.JSONDecodeError, ContractError) as exc:
+        print(f"Invalid experiment bundle: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Experiment bundle valid: {len(episodes)} episode(s), "
+        f"{len(intervals)} annotation(s), {len(uem_regions)} UEM region(s), "
+        f"{len(words)} word(s), "
+        f"run {metadata['run_id']} ({metadata['status']})"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="qwen-diar",
@@ -62,6 +126,33 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run a real PyTorch CUDA operation. Requires a working CUDA installation.",
     )
+
+    manifest_parser = commands.add_parser("validate-manifest", help="Validate episode JSONL records.")
+    manifest_parser.add_argument("manifest", type=Path)
+    manifest_parser.add_argument(
+        "--audio-root",
+        type=Path,
+        default=None,
+        help="Resolve each relative audio_path under this directory and require the file to exist.",
+    )
+
+    annotation_parser = commands.add_parser(
+        "validate-annotations",
+        help="Validate JSONL annotation intervals against an episode manifest.",
+    )
+    annotation_parser.add_argument("manifest", type=Path)
+    annotation_parser.add_argument("intervals", type=Path)
+
+    bundle_parser = commands.add_parser(
+        "validate-bundle",
+        help="Validate manifest, annotations, UEM and run metadata together.",
+    )
+    bundle_parser.add_argument("manifest", type=Path)
+    bundle_parser.add_argument("intervals", type=Path)
+    bundle_parser.add_argument("uem", type=Path)
+    bundle_parser.add_argument("words", type=Path)
+    bundle_parser.add_argument("run_metadata", type=Path)
+
     commands.add_parser("version", help="Show installed package version.")
     return parser
 
@@ -70,6 +161,18 @@ def main() -> int:
     args = build_parser().parse_args()
     if args.command == "doctor":
         return _doctor(args.gpu)
+    if args.command == "validate-manifest":
+        return _validate_manifest(args.manifest, args.audio_root)
+    if args.command == "validate-annotations":
+        return _validate_annotations(args.manifest, args.intervals)
+    if args.command == "validate-bundle":
+        return _validate_experiment_bundle(
+            args.manifest,
+            args.intervals,
+            args.uem,
+            args.words,
+            args.run_metadata,
+        )
     if args.command == "version":
         try:
             print(importlib.metadata.version("qwen3-asr-diarization"))

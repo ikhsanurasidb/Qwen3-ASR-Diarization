@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "run_id": "fixture-cpu-001",
+  "status": "complete",
+  "created_at": "2026-11-25T00:00:00Z",
+  "git_revision": "fixture",
+  "config": {"purpose": "contract-fixture"},
+  "environment": {"device": "cpu", "dtype": "float32"},
+  "input_hashes": {"episode_manifest": "fixture"},
+  "artifacts": {"annotations": "intervals.jsonl"}
+}

@@ -1,0 +1,1 @@
+{"episode_id":"E_FIXTURE_001","show_id":"SHOW_FIXTURE","person_ids":["PERSON_A","PERSON_B"],"speaker_map":{"SPK0":"PERSON_A","SPK1":"PERSON_B"},"split":"train","duration_s":12.37,"audio_path":"fixture_silence_overlap_partial.wav","sample_rate_hz":16000,"channels":1,"audio_sha256":"a7c7c6ab1edb5e5252370be220413272b9bb2c6ea5e53a82206c89b135bd9ee0"}

@@ -1,0 +1,4 @@
+{"episode_id":"E_FIXTURE_001","start_s":0.0,"end_s":2.0,"kind":"silence","speaker_id":null}
+{"episode_id":"E_FIXTURE_001","start_s":2.0,"end_s":4.13,"kind":"speech","speaker_id":"SPK0","text":"iya","provenance":"human"}
+{"episode_id":"E_FIXTURE_001","start_s":3.81,"end_s":4.44,"kind":"overlap","speaker_id":"SPK1","text":"betul","provenance":"human"}
+{"episode_id":"E_FIXTURE_001","start_s":12.0,"end_s":12.37,"kind":"speech","speaker_id":"SPK0","text":"ya","provenance":"teacher"}
