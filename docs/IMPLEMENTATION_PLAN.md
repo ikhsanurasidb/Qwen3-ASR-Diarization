@@ -7,6 +7,7 @@ Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi
 ## Status pengerjaan
 
 - **Selesai:** A01 fondasi paket dan CLI, A02 kontrak data, fixture dan validator, A03 protokol penelitian serta tabel hasil kosong.
+- **Menunggu input peneliti:** H01 inventaris dan izin sumber podcast. Form pengumpulan ada di [HUMAN_DATA_INVENTORY.md](HUMAN_DATA_INVENTORY.md). Kandidat dan status izin harus diberikan atau diverifikasi manusia sebelum audio nyata diproses.
 
 ## Lingkungan dan cara mengambil tiket
 
