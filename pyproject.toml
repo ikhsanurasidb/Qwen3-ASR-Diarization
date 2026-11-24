@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qwen3-asr-diarization"
+version = "0.1.0"
+description = "Research pipeline for Indonesian podcast transcription and speaker diarization"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+annotation = ["soundfile>=0.12", "numpy>=1.26"]
+teacher = ["qwen-asr", "soundfile>=0.12"]
+gpu = ["torch", "torchaudio", "transformers", "nemo_toolkit[asr]"]
+scoring = ["pyannote.metrics", "meeteval"]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+qwen-diar = "qwen3_asr_diarization.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
