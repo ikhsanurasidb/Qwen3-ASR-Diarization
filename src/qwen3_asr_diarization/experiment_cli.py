@@ -50,7 +50,13 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
         parser.add_argument("--scicom-revision")
         parser.add_argument("--nemo", type=Path)
         parser.add_argument("--postprocessing", type=Path)
-    inference.add_argument("--checkpoint", type=Path)
+    shared = inference.add_mutually_exclusive_group()
+    shared.add_argument("--checkpoint", type=Path)
+    shared.add_argument(
+        "--untrained-head",
+        choices=("block14", "block24", "weighted"),
+        help="Generate a mechanical head trace before training.",
+    )
     inference.add_argument("--threshold", type=float, default=0.5)
     inference.add_argument("--fifo-only", action="store_true")
     matrix.add_argument("--config", type=Path, required=True)
@@ -111,7 +117,6 @@ def run_inference_command(args: argparse.Namespace) -> int:
             Runtime,
             run_episode,
             run_matrix,
-            write_json,
         )
 
         device = args.device or ("cpu" if args.fixture else "cuda:0")
@@ -154,10 +159,11 @@ def run_inference_command(args: argparse.Namespace) -> int:
             if args.episode_id not in episodes:
                 raise ContractError(f"manifest has no episode {args.episode_id}")
             condition = Condition(
-                "shared" if args.checkpoint else "modular",
+                "shared" if args.checkpoint or args.untrained_head else "modular",
                 args.checkpoint,
                 args.threshold,
-                args.checkpoint is not None and not args.fifo_only,
+                bool(args.checkpoint or args.untrained_head) and not args.fifo_only,
+                args.untrained_head,
             )
             result = run_episode(
                 episodes[args.episode_id],
@@ -221,8 +227,8 @@ def run_inference_command(args: argparse.Namespace) -> int:
                 repeats=args.repeats,
                 warmup=(episodes[warmup], audio(warmup)) if warmup else None,
                 selected=selected.name,
+                frozen_config=matrix,
             )
-            write_json(args.destination / "frozen_config.json", matrix)
         print(json.dumps(result, indent=2, allow_nan=False))
     except (OSError, ValueError, RuntimeError, ImportError, KeyError) as exc:
         print(f"{args.command}: {exc}", file=sys.stderr)

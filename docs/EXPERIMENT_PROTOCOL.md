@@ -146,3 +146,8 @@ total waktu / total durasi. Run gagal mencatat kondisi belum selesai di
 
 Fixture CPU membuktikan pengemasan dan aliran eksperimen. Angka fixture
 tidak digunakan untuk klaim model, performa GPU, atau kualitas riset.
+
+Untuk pilot H03 sebelum training, ganti `--checkpoint` dengan
+`--untrained-head block24` pada `infer-episode`. Bandingkan trace dengan
+run kedua memakai `--fifo-only`. Keluaran ini menguji mekanik jalur dan
+tidak digunakan sebagai hasil model yang telah dilatih.

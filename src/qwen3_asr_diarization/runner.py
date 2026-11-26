@@ -30,8 +30,8 @@ from qwen3_asr_diarization.model_adapters import (
     wav_blocks,
 )
 from qwen3_asr_diarization.model_runtime import load_nemo, load_qwen, load_scicom
-from qwen3_asr_diarization.shared_head import grid_average
-from qwen3_asr_diarization.training import FixtureEncoder, restore_head
+from qwen3_asr_diarization.shared_head import StreamConfig, build_head, grid_average
+from qwen3_asr_diarization.training import FixtureEncoder, TrainableDiarizer, restore_head
 
 SLOTS = ("SPK0", "SPK1", "SPK2", "SPK3")
 
@@ -55,9 +55,14 @@ class Condition:
     checkpoint: Path | None
     threshold: float
     use_cache: bool
+    untrained_variant: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.name or not 0 <= self.threshold <= 1:
+        if (
+            not self.name
+            or not 0 <= self.threshold <= 1
+            or (self.checkpoint is not None and self.untrained_variant is not None)
+        ):
             raise ContractError("invalid experiment condition")
 
 
@@ -121,13 +126,26 @@ def _asr_and_shared(
             checkpoint["config"]["encoder_dtype"] != runtime.dtype
         ):
             raise ContractError("encoder revision/dtype differs from training checkpoint")
+    elif condition.untrained_variant:
+        torch.manual_seed(19)
+        config = (
+            StreamConfig(core=8, right=2, fifo=8, update=4, cache=8)
+            if runtime.fixture
+            else StreamConfig()
+        )
+        head = build_head(
+            config, checkpoint=str(runtime.nemo) if runtime.nemo else None, device=runtime.device
+        )
+        model = TrainableDiarizer(condition.untrained_variant, head)
+    else:
+        model = None
+    if model is not None:
         model.eval()
         layers = model.representation.layers
         stream = model.head.config
         pending = torch.empty((0, 1024), device=runtime.device)
         state = model.head.initial_state(pending, condition.use_cache)
     else:
-        model = None
         layers = ()
 
     blocks = []
@@ -364,7 +382,7 @@ def run_episode(
 
     stage = now()
     diar_revision = None
-    if condition.checkpoint:
+    if condition.checkpoint or condition.untrained_variant:
         turns = _probability_turns(probabilities, frames, condition.threshold)
     else:
         if runtime.fixture:
@@ -447,6 +465,7 @@ def run_episode(
                     "condition": condition.name,
                     "threshold": condition.threshold,
                     "speaker_cache": condition.use_cache,
+                    "untrained_variant": condition.untrained_variant,
                     "checkpoint_sha256": sha256_file(condition.checkpoint)
                     if condition.checkpoint
                     else None,
@@ -480,6 +499,7 @@ def run_matrix(
     repeats: int,
     warmup: tuple[EpisodeRecord, Path] | None,
     selected: str,
+    frozen_config: dict[str, Any],
 ) -> dict[str, Any]:
     if repeats < 1:
         raise ContractError("repeats must be positive")
@@ -491,13 +511,44 @@ def run_matrix(
         ):
             raise ContractError(f"episode ID must be portable: {episode.episode_id}")
 
+    common_config = None
+    checkpoint_hashes: dict[str, str] = {}
     for condition in conditions:
         if condition.checkpoint:
             checkpoint = torch.load(condition.checkpoint, map_location="cpu", weights_only=True)
             expected = selected if condition.name == "selected-fifo" else condition.name
             if checkpoint["config"]["variant"] != expected:
                 raise ContractError(f"{condition.name}: checkpoint must be for variant {expected}")
+            config = checkpoint["config"]
+            comparable = tuple(
+                config[key]
+                for key in (
+                    "stream",
+                    "fixture",
+                    "seed",
+                    "accumulation",
+                    "encoder_revision",
+                    "encoder_dtype",
+                    "manifest_sha256",
+                    "labels_sha256",
+                    "nemo_sha256",
+                )
+            )
+            if common_config is None:
+                common_config = comparable
+            elif common_config != comparable:
+                raise ContractError(
+                    "matrix checkpoints must use the same training and streaming configuration"
+                )
+            checkpoint_hashes[condition.name] = sha256_file(condition.checkpoint)
     destination.mkdir(parents=True, exist_ok=False)
+    write_json(
+        destination / "frozen_config.json",
+        {
+            **frozen_config,
+            "resolved_checkpoint_hashes": checkpoint_hashes,
+        },
+    )
     names = [condition.name for condition in conditions]
     coverage = [
         {"repeat": repetition, "condition": condition, "episode_id": episode.episode_id}
