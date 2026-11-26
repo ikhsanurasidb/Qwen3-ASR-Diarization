@@ -40,11 +40,15 @@ Wheel yang dipilih membawa runtime CUDA 12.8. Pasang toolchain CUDA terpisah
 hanya bila paket yang Anda kompilasi memerlukannya. Constraints mencegah pip
 menukar wheel CUDA dengan build CPU saat memasang extras. Jika instalasi gagal,
 catat nama paket dan pesan resolver/kompiler pertama sebelum mengganti versi.
-Untuk error MSVC, coba jalankan bagian instalasi dari **Developer PowerShell for
-VS**. Bukti kernel yang berhasil dimulai dengan `PyTorch CUDA build: 12.8` dan
+Paket MeetEval 0.4.3 di PyPI terbit sebelum perubahan opsi build MSVC. File
+constraints mengambil revisi upstream dengan perbaikan itu sehingga instalasi
+memerlukan akses ke GitHub. Jika Anda sebelumnya gagal di tahap MeetEval,
+ambil perubahan terbaru dengan `git pull`, buka **Developer PowerShell for VS**
+dengan toolchain x64, lalu ulangi perintah `pip install -c` di venv yang sama.
+Bukti kernel yang berhasil dimulai dengan `PyTorch CUDA build: 12.8` dan
 diakhiri dengan `CUDA operation: passed`.
 [Wheel resmi PyTorch 2.10](https://pytorch.org/get-started/previous-versions/) ·
-[Konfigurasi build MeetEval](https://github.com/fgnt/meeteval/blob/main/setup.py)
+[Perbaikan MSVC di MeetEval](https://github.com/fgnt/meeteval/commit/3c68127cf65dc4a071e03187fdcf723406395301)
 
 ## 2. Siapkan checkpoint lokal
 
