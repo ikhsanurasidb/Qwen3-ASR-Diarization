@@ -277,12 +277,20 @@ class NemoSortformer:
             verbose=False,
         )
         (rows,), (tensor,) = turns, tensors
-        valid = (sample_count + FRAME_SAMPLES - 1) // FRAME_SAMPLES
+        full_frames, partial_samples = divmod(sample_count, FRAME_SAMPLES)
+        valid = full_frames + bool(partial_samples)
         if len(tensor.shape) == 3 and tensor.shape[0] == 1:
             tensor = tensor[0]
-        if len(tensor.shape) != 2 or tensor.shape[0] < valid or tensor.shape[1] != 4:
-            raise ContractError("NeMo output must cover the valid 80 ms frames and four slots")
+        if len(tensor.shape) != 2 or tensor.shape[0] < full_frames or tensor.shape[1] != 4:
+            raise ContractError(
+                f"NeMo output shape {tuple(tensor.shape)} must cover "
+                f"{full_frames} complete 80 ms frames and four slots"
+            )
         probabilities = tuple(tuple(row) for row in tensor[:valid].detach().cpu().tolist())
+        # Sortformer can omit a trailing partial frame. Match the silent tail
+        # in its intervals without extrapolating speaker activity.
+        if partial_samples and len(probabilities) == full_frames:
+            probabilities += ((0.0, 0.0, 0.0, 0.0),)
         if any(not 0 <= value <= 1 for row in probabilities for value in row):
             raise ContractError("NeMo output contains invalid probabilities")
 

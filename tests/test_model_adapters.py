@@ -1,9 +1,18 @@
 """Exercise adapter logic with model-shaped CPU fakes."""
 
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
-from qwen3_asr_diarization.model_adapters import AudioBlock, QwenTransformers, ScicomAligner
+from qwen3_asr_diarization.contracts import ContractError
+from qwen3_asr_diarization.grid import FRAME_SAMPLES
+from qwen3_asr_diarization.model_adapters import (
+    AudioBlock,
+    NemoSortformer,
+    QwenTransformers,
+    ScicomAligner,
+)
 
 
 class Hooks:
@@ -52,6 +61,19 @@ class Processor:
 
 
 class AdapterTests(unittest.TestCase):
+    def test_sortformer_fills_only_a_missing_partial_frame(self) -> None:
+        tensor = MagicMock(shape=(1, 4))
+        tensor.__getitem__.return_value.detach.return_value.cpu.return_value.tolist.return_value = [
+            [0.5, 0.25, 0.0, 0.0]
+        ]
+        runtime = SimpleNamespace(diarize=lambda **_: ([[]], [tensor]))
+        adapter = NemoSortformer(runtime, "fixture")
+
+        result = adapter.diarize(Path("fixture.wav"), FRAME_SAMPLES + 105)
+        self.assertEqual(result.probabilities, ((0.5, 0.25, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)))
+        with self.assertRaisesRegex(ContractError, "2 complete"):
+            adapter.diarize(Path("fixture.wav"), 2 * FRAME_SAMPLES)
+
     def test_shared_hooks_leave_generation_and_decoder_tokens_intact(self) -> None:
         encoder = Hooks()
         encoder.layers = [Hooks() for _ in range(24)]
