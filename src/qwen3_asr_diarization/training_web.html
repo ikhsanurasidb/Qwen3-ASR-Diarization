@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training diarization head</title>
+<style>
+  :root { font: 16px/1.5 system-ui,sans-serif; color: #18283d; background: #edf2f7 }
+  * { box-sizing: border-box }
+  body { margin: 0 }
+  header { background: #12263e; color: white; border-bottom: 3px solid #467ae8 }
+  header a { color: #caddff }
+  .wrap { max-width: 1240px; margin: auto; padding: 1.2rem clamp(1rem,4vw,2.5rem) }
+  .bar, nav { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem }
+  main { display: grid; gap: 1rem }
+  h1,h2 { margin: 0 }
+  h1 { font-size: clamp(1.5rem,4vw,2rem) }
+  h2 { font-size: 1.1rem }
+  section { min-width: 0; background: white; border: 1px solid #d5e0ec; border-radius: .65rem; padding: 1rem }
+  [hidden] { display: none !important }
+  form { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit,minmax(min(12rem,100%),1fr)); align-items: end }
+  label { display: grid; gap: .25rem; min-width: 0 }
+  .wide { grid-column: 1 / -1 }
+  input,select,button { font: inherit; min-height: 36px; min-width: 0; border: 1px solid #b9cbe0; border-radius: .4rem; padding: .3rem .65rem; color: #213650; background: white }
+  button { cursor: pointer }
+  button:disabled { opacity: .5; cursor: default }
+  button.primary { background: #245cc9; color: white; border-color: #245cc9 }
+  :focus-visible { outline: 2px solid #245cc9; outline-offset: 2px }
+  p { margin: .5rem 0 }
+  .muted { color: #52657e }
+  #requirements { margin: .5rem 0 }
+  .scroll { overflow-x: auto }
+  table { width: 100%; border-collapse: collapse }
+  th,td { padding: .6rem .5rem; border-bottom: 1px solid #d5e0ec; text-align: left }
+  th { font-size: .86rem; white-space: nowrap }
+  progress { accent-color: #245cc9; width: min(100%, 20rem) }
+  pre { max-height: 21rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
+</style>
+<header><div class="wrap bar"><h1>Training diarization head</h1><nav><a href="/">Ingest YouTube</a><a href="/teacher">Teacher Draft</a><a href="/inference">Inference</a></nav></div></header>
+<main class="wrap">
+  <section aria-labelledby="readiness-title">
+    <h2 id="readiness-title">Kesiapan training</h2>
+    <p id="readiness" class="muted">Memeriksa data dan model lokal…</p>
+    <ul id="requirements" hidden></ul>
+  </section>
+  <section aria-labelledby="config-title">
+    <h2 id="config-title">Konfigurasi</h2>
+    <p class="muted">Encoder Qwen dibekukan · CUDA 0 · BF16</p>
+    <form id="config">
+      <label>Mode<select id="mode">
+        <option value="smoke">Smoke test · satu draf teacher</option>
+        <option value="corpus">Korpus train · split terkunci</option>
+        <option value="resume">Lanjutkan checkpoint</option>
+      </select></label>
+      <label>Jumlah update<input id="updates" type="number" min="1" step="1" value="1" required></label>
+      <label id="variant-field">Varian<select id="variant"><option>block14</option><option selected>block24</option><option>weighted</option></select></label>
+      <label id="accumulation-field">Akumulasi gradien<input id="accumulation" type="number" min="1" step="1" value="1" required></label>
+      <label id="seed-field">Seed<input id="seed" type="number" step="1" value="19" required></label>
+      <label id="source-field" class="wide"><span id="source-label">Draf teacher</span><select id="source"><option value="">Pilih draf</option></select></label>
+      <div><button id="start" class="primary" disabled>Mulai training</button></div>
+    </form>
+    <p id="hint" class="muted"></p>
+    <p id="message" role="status"></p>
+  </section>
+  <section aria-labelledby="history-title">
+    <h2 id="history-title">Riwayat training</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Data</th><th>Mode</th><th>Varian</th><th>Status</th><th>Aksi</th></tr></thead>
+      <tbody id="runs"><tr><td colspan="5">Belum ada run.</td></tr></tbody>
+    </table></div>
+  </section>
+  <section id="details" hidden aria-labelledby="details-title">
+    <h2 id="details-title">Progres dan log</h2>
+    <p id="summary" class="muted"></p>
+    <progress id="progress" aria-label="Optimizer updates tersimpan"></progress>
+    <p id="metrics"></p>
+    <a id="checkpoint" hidden>Unduh checkpoint</a>
+    <pre id="log" tabindex="0"></pre>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const modes = {smoke: "Smoke test", corpus: "Korpus", resume: "Resume"};
+  const statuses = {training: "Berjalan", complete: "Selesai", failed: "Gagal", interrupted: "Terhenti"};
+  let state, selectedRun;
+  let formKey = "", historyKey = "", pending = false;
+
+  function showError(error) { $("message").textContent = error.message; }
+
+  function render() {
+    if (!state) return;
+    const {drafts, train_count, corpus_count, corpus_problems, missing_models, runs, gpu_busy} = state;
+    const labeled = new Set(drafts.map(draft => draft.episode_id)).size;
+    $("readiness").textContent = train_count + " episode train dengan WAV · " + labeled
+      + " episode punya draf teacher · " + (corpus_problems.length ? "Korpus belum siap" : corpus_count + " episode siap untuk mode korpus");
+    const warnings = [...missing_models.map(name => "Model belum tersedia: " + name), ...corpus_problems];
+    $("requirements").hidden = warnings.length === 0;
+    $("requirements").replaceChildren(...warnings.map(text => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      return li;
+    }));
+    const mode = $("mode").value;
+    const resume = mode === "resume";
+    const sources = resume ? runs.filter(run => run.checkpoint_ready).map(run =>
+      [run.run_id, run.episode_id + " · " + run.variant + " · " + run.run_id])
+      : drafts.map(draft => [draft.run_id, draft.episode_id + " · " + draft.title + " · " + (draft.aligner ?? "scicom") + " · " + draft.run_id]);
+    const key = JSON.stringify([mode, sources]);
+    if (key !== formKey) {
+      formKey = key;
+      const value = $("source").value;
+      $("source").replaceChildren(new Option(resume ? "Pilih checkpoint" : "Pilih draf", ""),
+        ...sources.map(([id, title]) => new Option(title, id)));
+      $("source").value = sources.some(([id]) => id === value) ? value : "";
+    }
+    $("source-label").textContent = resume ? "Run dengan checkpoint" : "Draf teacher";
+    $("source-field").hidden = mode === "corpus";
+    for (const id of ["variant", "accumulation", "seed"]) {
+      $(id + "-field").hidden = resume;
+      $(id).disabled = resume;
+    }
+    $("start").disabled = pending || gpu_busy || !!missing_models.length ||
+      (mode === "corpus" ? !!corpus_problems.length : !$("source").value);
+    $("hint").textContent = [
+      mode === "smoke" ? "Menggunakan label diarization otomatis dari draf teacher." : "",
+      resume ? "Jumlah update dihitung sebagai tambahan. Varian, seed, dan akumulasi mengikuti run asal." : "",
+      gpu_busy ? "Worker GPU sedang berjalan. Halaman bisa dimuat ulang." : ""
+    ].filter(Boolean).join(" ");
+
+    const runsKey = JSON.stringify(runs);
+    if (runsKey !== historyKey && runs.length) {
+      historyKey = runsKey;
+      $("runs").replaceChildren(...runs.map(run => {
+        const tr = document.createElement("tr");
+        tr.insertCell().textContent = run.episode_id + " · " + run.title;
+        tr.insertCell().textContent = modes[run.mode];
+        tr.insertCell().textContent = run.variant;
+        tr.insertCell().textContent = statuses[run.status];
+        const button = document.createElement("button");
+        button.textContent = "Lihat progres";
+        button.onclick = () => { selectedRun = run.run_id; void detail().catch(showError); };
+        tr.insertCell().append(button);
+        return tr;
+      }));
+    }
+  }
+
+  async function detail() {
+    if (!selectedRun) return;
+    const runId = selectedRun;
+    const path = "/api/training/" + encodeURIComponent(runId);
+    const response = await fetch(path, {cache: "no-store"});
+    if (!response.ok) throw new Error("Detail training belum tersedia.");
+    const {run, completed_updates, latest_update, log, checkpoint_ready} = await response.json();
+    if (selectedRun !== runId) return;
+    $("details").hidden = false;
+    $("summary").textContent = run.run_id + " · " + statuses[run.status] + " · "
+      + completed_updates + "/" + run.updates + " update tersimpan" + (run.error ? " · " + run.error : "");
+    $("progress").max = run.updates;
+    $("progress").value = completed_updates;
+    $("metrics").textContent = latest_update ? "Update " + latest_update.update + " · Loss "
+      + latest_update.loss.toFixed(4) + " · " + latest_update.valid_targets + " target valid"
+      + (latest_update.peak_vram_bytes != null ? " · VRAM " +
+        (latest_update.peak_vram_bytes / 1073741824).toFixed(2) + " GiB" : "") : "";
+    $("checkpoint").hidden = !checkpoint_ready;
+    $("checkpoint").href = path + "/checkpoint";
+    const view = $("log");
+    const follow = view.scrollHeight - view.scrollTop - view.clientHeight < 25;
+    view.textContent = log || "Menunggu output proses…";
+    if (follow) view.scrollTop = view.scrollHeight;
+  }
+
+  async function refresh() {
+    const response = await fetch("/api/training", {cache: "no-store"});
+    if (!response.ok) throw new Error("Status training tidak tersedia.");
+    state = await response.json();
+    selectedRun ||= state.runs[0]?.run_id;
+    render();
+    await detail();
+  }
+
+  $("config").onchange = render;
+  $("config").onsubmit = async event => {
+    event.preventDefault();
+    const query = new URLSearchParams(Object.fromEntries(
+      ["mode", "source", "variant", "updates", "accumulation", "seed"].map(id => [id, $(id).value])
+    ));
+    pending = true;
+    render();
+    try {
+      const response = await fetch("/api/training?" + query, {method: "POST", headers: {"X-Ingest-UI": "1"}});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail);
+      selectedRun = result.run_id;
+      $("message").textContent = "Training dimulai.";
+      await refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      pending = false;
+      render();
+    }
+  };
+  async function poll() {
+    try { await refresh(); } catch (error) { showError(error); }
+    setTimeout(poll, 2500);
+  }
+  poll();
+</script>
+</html>

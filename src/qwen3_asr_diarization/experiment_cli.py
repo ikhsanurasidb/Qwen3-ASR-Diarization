@@ -21,6 +21,7 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("--accumulation", type=int, default=1)
     train.add_argument("--seed", type=int, default=19)
     train.add_argument("--resume", action="store_true")
+    train.add_argument("--update-report", type=Path, help="Write saved optimizer updates to JSONL.")
     train.add_argument(
         "--teacher-labels", action="store_true", help="Allow local Sortformer draft slots."
     )
@@ -70,6 +71,15 @@ def run_training_command(args: argparse.Namespace) -> int:
 
         device = args.device or ("cpu" if args.fixture else "cuda:0")
         dtype = args.dtype or ("float32" if args.fixture else "bfloat16")
+        update_report: Path | None = args.update_report
+
+        def report_update(record: dict) -> None:
+            if update_report is not None:
+                with update_report.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(record, allow_nan=False) + "\n")
+
+        if update_report is not None:
+            update_report.touch(exist_ok=False)
         encoder: ASR
         if args.fixture:
             if args.nemo or args.qwen or args.qwen_revision or dtype != "float32":
@@ -95,6 +105,7 @@ def run_training_command(args: argparse.Namespace) -> int:
             seed=args.seed,
             resume=args.resume,
             teacher_labels=args.teacher_labels,
+            report_update=report_update,
         )
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))
     except (OSError, ValueError, RuntimeError, ImportError) as exc:

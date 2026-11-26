@@ -37,7 +37,7 @@
   #files a { color: #174eac; word-break: break-word }
   pre { max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
 </style>
-<header><div class="wrap bar"><h1>Inference</h1><nav class="bar"><a href="/">Ingest YouTube</a><a href="/teacher">Teacher Draft</a></nav></div></header>
+<header><div class="wrap bar"><h1>Inference</h1><nav class="bar"><a href="/">Ingest YouTube</a><a href="/teacher">Teacher Draft</a><a href="/training">Training</a></nav></div></header>
 <main class="wrap">
   <section aria-labelledby="config-title">
     <h2 id="config-title">Jalankan inference</h2>
@@ -133,7 +133,7 @@
       mode === "checkpoint" && !checkpoints.length ? "Belum ada checkpoint .pt di runs/." : "",
       !episodes.length ? "Belum ada episode train dengan WAV dan receipt." : "",
       missing_models.length ? "Model lokal belum ditemukan: " + missing_models.join(", ") : "",
-      gpu_busy ? "GPU sedang menjalankan Teacher Draft atau Inference. Halaman bisa dimuat ulang." : ""
+      gpu_busy ? "Worker GPU sedang berjalan. Halaman bisa dimuat ulang." : ""
     ].filter(Boolean).join(" ");
   }
 

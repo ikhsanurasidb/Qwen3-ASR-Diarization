@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Thread
 from typing import Any, Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -23,7 +23,7 @@ from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from qwen3_asr_diarization.annotation_web import create_app as create_editor
-from qwen3_asr_diarization.teacher_smoke import TeacherSmoke
+from qwen3_asr_diarization.teacher_smoke import ACTIVE_STATUSES, TeacherSmoke
 from qwen3_asr_diarization.youtube_ingest import IngestQueue, inspect_inventory
 
 PREDICTION_FILES = (
@@ -253,6 +253,88 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
             raise HTTPException(404, "File hasil inference tidak ditemukan.")
         return FileResponse(path, filename=filename)
 
+    @app.get("/training", response_class=HTMLResponse)
+    def training_page() -> str:
+        return (
+            files("qwen3_asr_diarization").joinpath("training_web.html").read_text(encoding="utf-8")
+        )
+
+    @app.get("/api/training")
+    def training_status() -> dict[str, Any]:
+        runs = teacher.history("training")
+        count, problems = teacher.corpus_training()
+        return {
+            "drafts": teacher.training_drafts(),
+            "train_count": len(teacher.episodes()),
+            "corpus_count": count,
+            "corpus_problems": problems,
+            "missing_models": teacher.missing_models("training"),
+            "gpu_busy": gpu_busy(),
+            "runs": [
+                {
+                    **run,
+                    "checkpoint_ready": (
+                        run["status"] not in ACTIVE_STATUSES
+                        and (teacher.runs / run["run_id"] / "head.pt").is_file()
+                    ),
+                }
+                for run in runs
+            ],
+        }
+
+    @app.post("/api/training")
+    def start_training(
+        mode: Literal["smoke", "corpus", "resume"] = "smoke",
+        source: str | None = None,
+        variant: Literal["block14", "block24", "weighted"] = "block24",
+        updates: int = Query(1, ge=1),
+        accumulation: int = Query(1, ge=1),
+        seed: int = 19,
+        x_ingest_ui: str | None = Header(None),
+    ) -> dict[str, Any]:
+        if x_ingest_ui != "1":
+            raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
+        try:
+            return teacher.start_training(mode, source, variant, updates, accumulation, seed)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    def training_run(run_id: str) -> dict[str, Any]:
+        try:
+            if not run_id.startswith("training-"):
+                raise FileNotFoundError(run_id)
+            return teacher.state(run_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Run training tidak ditemukan.") from exc
+
+    @app.get("/api/training/{run_id}")
+    def training_detail(run_id: str) -> dict[str, Any]:
+        run = training_run(run_id)
+        path = teacher.runs / run_id
+        report = path / "updates.jsonl"
+        records = (
+            report.read_text(encoding="utf-8").rpartition("\n")[0].splitlines()
+            if report.is_file()
+            else []
+        )
+        return {
+            "run": run,
+            "completed_updates": len(records),
+            "latest_update": json.loads(records[-1]) if records else None,
+            "log": tail_log(path / "training.log"),
+            "checkpoint_ready": (
+                run["status"] not in ACTIVE_STATUSES and (path / "head.pt").is_file()
+            ),
+        }
+
+    @app.get("/api/training/{run_id}/checkpoint")
+    def training_checkpoint(run_id: str) -> FileResponse:
+        run = training_run(run_id)
+        path = teacher.runs / run_id / "head.pt"
+        if run["status"] in ACTIVE_STATUSES or not path.is_file():
+            raise HTTPException(404, "Checkpoint belum tersedia.")
+        return FileResponse(path, filename=f"{run_id}.pt")
+
     @lru_cache(maxsize=3)
     def editor(run_id: str) -> FastAPI:
         if not run_id.startswith("teacher-smoke-"):
@@ -279,6 +361,7 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
         await endpoint(scope, receive, send)
 
     app.mount("/teacher/editor/{run_id}", serve_editor)
+
     return app
 
 

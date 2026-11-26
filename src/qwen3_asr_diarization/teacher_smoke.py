@@ -11,19 +11,48 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from threading import Event, Lock, Thread
 from typing import Any
 from uuid import uuid4
 
-from qwen3_asr_diarization.contracts import parse_episode_record
+from qwen3_asr_diarization.contracts import (
+    load_intervals,
+    load_manifest,
+    parse_episode_record,
+    sha256_file,
+)
 from qwen3_asr_diarization.model_runtime import QWEN_ALIGNER_REVISION
 
 logger = logging.getLogger(__name__)
-RUN_ID = re.compile(r"(?:teacher-smoke|inference)-[A-Za-z0-9_-]+-[0-9a-f]{12}")
-ACTIVE_STATUSES = {"teacher", "importing", "inference"}
+RUN_ID = re.compile(r"(?:teacher-smoke|inference|training)-[A-Za-z0-9_-]+-[0-9a-f]{12}")
+ACTIVE_STATUSES = {"teacher", "importing", "inference", "training"}
 QWEN_REVISION = "7278e1e70fe206f11671096ffdd38061171dd6e5"
 SCICOM_REVISION = "f5412415e8ab44c3ff29908b50c490cb2b1fadec"
+
+
+@lru_cache(maxsize=4)
+def check_corpus_training(
+    manifest: Path, labels: Path, lock: Path, fingerprints: tuple[tuple[int, int], ...]
+) -> int:
+    if json.loads(lock.read_text(encoding="utf-8"))["manifest_sha256"] != sha256_file(manifest):
+        raise ValueError("Hash manifest berbeda dari catatan lock H02.")
+    episodes = [
+        replace(ep, draft_speaker_slots=("SPK0", "SPK1", "SPK2", "SPK3"))
+        for ep in load_manifest(manifest)
+        if ep.split == "train"
+    ]
+    labeled = {row.episode_id for row in load_intervals(labels, episodes)}
+    missing = [episode.episode_id for episode in episodes if episode.episode_id not in labeled]
+    if missing:
+        raise ValueError(
+            f"Label train kurang untuk {len(missing)} episode, termasuk {', '.join(missing[:4])}."
+        )
+    if not episodes:
+        raise ValueError("Manifest terkunci belum berisi episode train.")
+    return len(episodes)
 
 
 class TeacherSmoke:
@@ -54,7 +83,7 @@ class TeacherSmoke:
                     "merges.txt",
                 )
             )
-        else:
+        elif aligner == "scicom":
             paths.extend((self.scicom / "align.py", self.scicom / "model.safetensors"))
         return [str(path.relative_to(self.data)) for path in paths if not path.is_file()]
 
@@ -169,32 +198,138 @@ class TeacherSmoke:
 
     def start_run(self, episode: str, options: dict[str, Any], prefix: str) -> dict[str, Any]:
         with self.lock:
-            if self.stop.is_set() or (self.worker and self.worker.is_alive()):
-                raise ValueError("GPU sedang menjalankan Teacher Draft atau Inference.")
+            self.require_idle()
             if self.missing_models(options["aligner"]):
                 raise ValueError("Snapshot model lokal belum lengkap.")
             item = self.episodes().get(episode)
             if item is None:
                 raise ValueError("Episode train berizin dengan receipt WAV tidak ditemukan.")
-            path = self.runs / f"{prefix}-{episode}-{uuid4().hex[:12]}"
-            path.mkdir(parents=True, exist_ok=False)
-            (path / "manifest.jsonl").write_text(
-                json.dumps(item["record"], ensure_ascii=False) + "\n", encoding="utf-8"
+            path = self.prepare_episode_run(prefix, episode, item["record"])
+            return self.launch(
+                path,
+                {
+                    "episode_id": episode,
+                    "title": item["title"],
+                    **options,
+                },
             )
-            state = {
-                "run_id": path.name,
-                "episode_id": episode,
-                "title": item["title"],
-                **options,
-                "started_at": time.time(),
-                "ended_at": None,
-                "sampled_peak_mib": None,
-                "error": None,
-            }
-            self.save(path, state)
-            self.worker = Thread(target=self.run, args=(path, state), name="episode-gpu-run")
-            self.worker.start()
-            return dict(state)
+
+    def require_idle(self) -> None:
+        if self.stop.is_set() or (self.worker and self.worker.is_alive()):
+            raise ValueError("GPU sedang menjalankan Teacher Draft, Inference, atau Training.")
+
+    def prepare_episode_run(self, prefix: str, episode: str, record: dict[str, Any]) -> Path:
+        path = self.runs / f"{prefix}-{episode}-{uuid4().hex[:12]}"
+        path.mkdir(parents=True, exist_ok=False)
+        (path / "manifest.jsonl").write_text(
+            json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        return path
+
+    def launch(self, path: Path, options: dict[str, Any]) -> dict[str, Any]:
+        state = {
+            **options,
+            "run_id": path.name,
+            "started_at": time.time(),
+            "ended_at": None,
+            "sampled_peak_mib": None,
+            "error": None,
+        }
+        self.save(path, state)
+        self.worker = Thread(target=self.run, args=(path, state), name="episode-gpu-run")
+        self.worker.start()
+        return dict(state)
+
+    def has_draft(self, run: dict[str, Any]) -> bool:
+        path = self.runs / run["run_id"] / "draft"
+        return run["status"] == "complete" and all(
+            (path / name).is_file() for name in ("manifest.jsonl", "transcript.jsonl")
+        )
+
+    def training_drafts(self) -> list[dict[str, Any]]:
+        available = self.episodes()
+        return [
+            run for run in self.history() if run["episode_id"] in available and self.has_draft(run)
+        ]
+
+    def corpus_training(self) -> tuple[int, list[str]]:
+        manifest = self.data / "locked" / "manifest.jsonl"
+        lock = self.data / "locked" / "split-lock.json"
+        labels = self.data / "train-labels.jsonl"
+        paths = (manifest, labels, lock)
+        missing = [str(path.relative_to(self.data)) for path in paths if not path.is_file()]
+        if missing:
+            return 0, [f"File belum tersedia: {name}" for name in missing]
+        try:
+            fingerprints = tuple((stat.st_mtime_ns, stat.st_size) for stat in map(Path.stat, paths))
+            return check_corpus_training(manifest, labels, lock, fingerprints), []
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            return 0, [str(exc)]
+
+    def start_training(
+        self,
+        mode: str,
+        source: str | None,
+        variant: str,
+        updates: int,
+        accumulation: int,
+        seed: int,
+    ) -> dict[str, Any]:
+        with self.lock:
+            self.require_idle()
+            if self.missing_models("training"):
+                raise ValueError("Snapshot Qwen ASR atau NeMo belum lengkap.")
+            parent = None
+            if mode == "smoke":
+                draft = next(
+                    (run for run in self.training_drafts() if run["run_id"] == source), None
+                )
+                if draft is None:
+                    raise ValueError("Pilih draf teacher yang selesai untuk episode train.")
+                path = self.runs / draft["run_id"] / "draft"
+                manifest, labels = path / "manifest.jsonl", path / "transcript.jsonl"
+                title, episode = draft["title"], draft["episode_id"]
+            elif mode == "corpus":
+                _, problems = self.corpus_training()
+                if problems:
+                    raise ValueError(" ".join(problems))
+                manifest = self.data / "locked" / "manifest.jsonl"
+                labels = self.data / "train-labels.jsonl"
+                title, episode = "Korpus train terkunci", "CORPUS"
+            else:
+                if not source or not source.startswith("training-"):
+                    raise ValueError("Pilih run training yang punya checkpoint.")
+                parent = self.state(source)
+                path = self.runs / source
+                if not (path / "head.pt").is_file() or parent["status"] in ACTIVE_STATUSES:
+                    raise ValueError("Checkpoint yang bisa dilanjutkan belum tersedia.")
+                manifest, labels = path / "manifest.jsonl", path / "labels.jsonl"
+                title, episode = parent["title"], parent["episode_id"]
+                variant, accumulation, seed = (
+                    parent["variant"],
+                    parent["accumulation"],
+                    parent["seed"],
+                )
+            destination = self.runs / f"training-{episode}-{uuid4().hex[:12]}"
+            destination.mkdir(parents=True, exist_ok=False)
+            shutil.copyfile(manifest, destination / "manifest.jsonl")
+            shutil.copyfile(labels, destination / "labels.jsonl")
+            if parent:
+                shutil.copyfile(self.runs / parent["run_id"] / "head.pt", destination / "head.pt")
+            return self.launch(
+                destination,
+                {
+                    "status": "training",
+                    "episode_id": episode,
+                    "title": title,
+                    "mode": mode,
+                    "source": source,
+                    "variant": variant,
+                    "updates": updates,
+                    "accumulation": accumulation,
+                    "seed": seed,
+                },
+            )
 
     @staticmethod
     def save(path: Path, state: dict[str, Any]) -> None:
@@ -211,7 +346,7 @@ class TeacherSmoke:
 
     def recover(self) -> None:
         self.stop.clear()
-        for state in self.history() + self.history("inference"):
+        for state in self.history() + self.history("inference") + self.history("training"):
             if state["status"] in ACTIVE_STATUSES:
                 state.update(
                     status="interrupted",
@@ -238,10 +373,11 @@ class TeacherSmoke:
             "PYTHONUNBUFFERED": "1",
         }
         monitor_bin = shutil.which("nvidia-smi") if monitor else None
+        log_name = {"train-head": "training.log", "infer-episode": "inference.log"}.get(
+            arguments[0], "teacher.log"
+        )
         with (
-            (
-                path / ("inference.log" if path.name.startswith("inference-") else "teacher.log")
-            ).open("ab") as log,
+            (path / log_name).open("ab") as log,
             subprocess.Popen(
                 [sys.executable, "-m", "qwen3_asr_diarization.cli", *arguments],
                 stdout=log,
@@ -327,10 +463,38 @@ class TeacherSmoke:
             ],
         )
 
+    def train(self, path: Path, state: dict[str, Any]) -> None:
+        options = ["--resume"] if state["mode"] == "resume" else []
+        self.command(
+            path,
+            state,
+            [
+                "train-head",
+                str(path / "manifest.jsonl"),
+                str(path / "labels.jsonl"),
+                str(path / "head.pt"),
+                "--variant",
+                state["variant"],
+                "--updates",
+                str(state["updates"]),
+                "--accumulation",
+                str(state["accumulation"]),
+                "--seed",
+                str(state["seed"]),
+                "--teacher-labels",
+                "--update-report",
+                str(path / "updates.jsonl"),
+                *self.model_args(),
+                *options,
+            ],
+        )
+
     def run(self, path: Path, state: dict[str, Any]) -> None:
         try:
             if state["status"] == "inference":
                 self.infer(path, state)
+            elif state["status"] == "training":
+                self.train(path, state)
             else:
                 self.draft(path, state)
             state["status"] = "complete"

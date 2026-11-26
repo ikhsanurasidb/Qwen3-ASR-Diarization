@@ -38,7 +38,7 @@
   #stages dd { margin: .15rem 0 0; font-weight: 600 }
   pre { max-height: 25rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
 </style>
-<header><div class="wrap bar"><h1>Teacher Draft</h1><nav class="bar"><a href="/">Ingest YouTube</a><a href="/inference">Inference</a></nav></div></header>
+<header><div class="wrap bar"><h1>Teacher Draft</h1><nav class="bar"><a href="/">Ingest YouTube</a><a href="/inference">Inference</a><a href="/training">Training</a></nav></div></header>
 <main class="wrap">
   <section aria-labelledby="run-title">
     <h2 id="run-title">Uji satu episode train</h2>
@@ -115,7 +115,7 @@
       !episodes.length ? "Belum ada episode train yang siap." : "",
       !editor_ready ? "Build editor dengan npm.cmd --prefix annotation-web run build." : "",
       active ? "Biarkan server tetap berjalan. Halaman bisa dimuat ulang." : "",
-      state.gpu_busy && !active ? "GPU sedang menjalankan Inference." : ""
+      state.gpu_busy && !active ? "GPU sedang menjalankan Inference atau Training." : ""
     ].filter(Boolean).join(" ");
     const keyRuns = JSON.stringify([runs, editor_ready]);
     if (keyRuns !== historyKey && runs.length) {

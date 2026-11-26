@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -164,6 +165,7 @@ def train(
     seed: int,
     resume: bool,
     teacher_labels: bool = False,
+    report_update: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     if min(updates, accumulation) <= 0:
         raise ContractError("updates and accumulation must be positive")
@@ -301,4 +303,6 @@ def train(
                 "cuda_rng": torch.cuda.get_rng_state(device) if device.startswith("cuda") else None,
             },
         )
+        if report_update is not None:
+            report_update(reports[-1])
     return reports
