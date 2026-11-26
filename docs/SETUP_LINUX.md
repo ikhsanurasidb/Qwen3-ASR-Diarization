@@ -179,7 +179,7 @@ qwen-diar teacher-draft data/locked/manifest.jsonl E017 data/drafts/E017 --audio
   --scicom data/models/scicom --scicom-revision "$SCICOM_REV" --nemo "$NEMO"
 qwen-diar train-head data/locked/manifest.jsonl data/train-labels.jsonl runs/block24-gpu.pt \
   --audio-root data/wav16k --variant block24 --qwen data/models/qwen --qwen-revision "$QWEN_REV" \
-  --nemo "$NEMO" --device cuda:0 --dtype bfloat16 --updates 1 --accumulation 1 | tee runs/train-pilot.json
+  --nemo "$NEMO" --device cuda:0 --dtype bfloat16 --teacher-labels --updates 1 --accumulation 1 | tee runs/train-pilot.json
 ```
 
 Mulai dengan optimizer step di subset train. Sesudah H05 menetapkan anggaran,

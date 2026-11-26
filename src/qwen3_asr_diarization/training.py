@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -163,6 +163,7 @@ def train(
     accumulation: int,
     seed: int,
     resume: bool,
+    teacher_labels: bool = False,
 ) -> list[dict[str, Any]]:
     if min(updates, accumulation) <= 0:
         raise ContractError("updates and accumulation must be positive")
@@ -172,6 +173,11 @@ def train(
     if device == "cpu":
         torch.set_num_threads(min(4, torch.get_num_threads()))
     episodes = [ep for ep in load_manifest(manifest) if ep.split == "train"]
+    if teacher_labels:
+        # Model slots are episode-local and cannot add audited person IDs to the locked manifest.
+        episodes = [
+            replace(ep, draft_speaker_slots=("SPK0", "SPK1", "SPK2", "SPK3")) for ep in episodes
+        ]
     labels = load_intervals(intervals, episodes)
     windows: list[TrainingWindow] = []
     for episode in episodes:
@@ -190,6 +196,7 @@ def train(
         "fixture": fixture,
         "seed": seed,
         "accumulation": accumulation,
+        "teacher_labels": teacher_labels,
         "encoder_revision": encoder.revision,
         "encoder_dtype": dtype,
         "manifest_sha256": sha256_file(manifest),
@@ -202,7 +209,8 @@ def train(
     state = None
     if resume:
         model, state = restore_head(checkpoint, device=device, nemo=nemo, fixture=fixture)
-        if state["config"] != config:
+        stored_config = {"teacher_labels": False, **state["config"]}
+        if stored_config != config:
             raise ContractError("resume requires the same training configuration and input hashes")
     else:
         head = build_head(stream, checkpoint=str(nemo) if nemo else None, device=device)

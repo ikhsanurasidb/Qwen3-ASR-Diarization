@@ -156,7 +156,7 @@ lalu lanjutkan varian dan evaluasi dev sesuai [panduan Linux](SETUP_LINUX.md#4-k
 ```bash
 qwen-diar train-head data/locked/manifest.jsonl data/train-labels.jsonl runs/block24-gpu.pt \
   --audio-root data/wav16k --variant block24 --qwen data/models/qwen --qwen-revision "$QWEN_REV" \
-  --nemo "$NEMO" --device cuda:0 --dtype bfloat16 --updates 1
+  --nemo "$NEMO" --device cuda:0 --dtype bfloat16 --teacher-labels --updates 1
 qwen-diar run-matrix data/locked/manifest.jsonl runs/gpu-matrix --config runs/frozen.json \
   --audio-root data/wav16k --qwen data/models/qwen --qwen-revision "$QWEN_REV" \
   --scicom data/models/scicom --scicom-revision "$SCICOM_REV" --nemo "$NEMO" \

@@ -21,6 +21,9 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("--accumulation", type=int, default=1)
     train.add_argument("--seed", type=int, default=19)
     train.add_argument("--resume", action="store_true")
+    train.add_argument(
+        "--teacher-labels", action="store_true", help="Allow local Sortformer draft slots."
+    )
     train.add_argument("--fixture", action="store_true")
     train.add_argument("--device", default=None)
     train.add_argument("--dtype", choices=("float32", "float16", "bfloat16"), default=None)
@@ -85,6 +88,7 @@ def run_training_command(args: argparse.Namespace) -> int:
             accumulation=args.accumulation,
             seed=args.seed,
             resume=args.resume,
+            teacher_labels=args.teacher_labels,
         )
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
