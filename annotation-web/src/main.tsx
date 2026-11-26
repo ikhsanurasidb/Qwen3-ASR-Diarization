@@ -25,7 +25,7 @@ function App() {
     setExporting(true);
     setExportMessage("");
     try {
-      const response = await fetch(`/api/export/${sync.revision}`, { method: "POST" });
+      const response = await fetch(`./api/export/${sync.revision}`, { method: "POST" });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? "Ekspor gagal.");
       const score = result.scores;
@@ -41,7 +41,7 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetch("/api/episode", { signal: controller.signal }).then(async response => {
+    void fetch("./api/episode", { signal: controller.signal }).then(async response => {
       if (!response.ok) throw new Error("Episode gagal dimuat.");
       const state: Episode = await response.json();
       setEpisode(state);

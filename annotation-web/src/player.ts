@@ -28,7 +28,7 @@ export function usePlayer() {
     let observer: ResizeObserver | undefined;
 
     async function initialize(element: HTMLDivElement) {
-      const response = await fetch("/api/peaks", { signal: controller.signal });
+      const response = await fetch("./api/peaks", { signal: controller.signal });
       if (!response.ok) throw new Error("Waveform gagal dimuat.");
       const { duration: length, peaks }: Peaks = await response.json();
       if (controller.signal.aborted) return;
@@ -76,7 +76,7 @@ export function usePlayer() {
       });
       observer = new ResizeObserver(synchronizeViewport);
       observer.observe(element);
-      await player.load("/api/audio", [peaks], length);
+      await player.load("./api/audio", [peaks], length);
       if (!controller.signal.aborted) {
         synchronizeViewport();
         setReady(true);

@@ -70,7 +70,7 @@ export function useAutosave(
     busy.current = true;
     setStatus("saving");
     try {
-      const response = await fetch("/api/episode", {
+      const response = await fetch("./api/episode", {
         method: "PATCH", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(request),
       });
@@ -131,7 +131,7 @@ export function useAutosave(
 
   async function reload(keepLocal: boolean) {
     try {
-      const response = await fetch("/api/episode");
+      const response = await fetch("./api/episode");
       if (!response.ok) throw new Error("Versi server tidak dapat dimuat.");
       const server: Episode = await response.json();
       const canonical = body(server);

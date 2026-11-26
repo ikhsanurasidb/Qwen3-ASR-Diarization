@@ -27,7 +27,7 @@ qwen-diar = "qwen3_asr_diarization.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-qwen3_asr_diarization = ["youtube_ingest.html"]
+qwen3_asr_diarization = ["youtube_ingest.html", "teacher_smoke.html"]
 
 [tool.ruff]
 line-length = 100
@@ -43,7 +43,7 @@ module = ["torch", "qwen_asr", "qwen_asr.*", "nemo.*", "numpy"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["fastapi", "fastapi.*", "uvicorn", "yt_dlp", "yt_dlp.*"]
+module = ["fastapi", "fastapi.*", "starlette", "starlette.*", "uvicorn", "yt_dlp", "yt_dlp.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

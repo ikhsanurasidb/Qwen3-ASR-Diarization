@@ -7,21 +7,29 @@ import csv
 import shutil
 import sqlite3
 from contextlib import asynccontextmanager, closing
+from functools import lru_cache
 from importlib.resources import files
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Thread
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
+from qwen3_asr_diarization.annotation_web import create_app as create_editor
+from qwen3_asr_diarization.teacher_smoke import TeacherSmoke
 from qwen3_asr_diarization.youtube_ingest import IngestQueue, inspect_inventory
 
 
-def create_app(root: Path) -> FastAPI:
+def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     queue = IngestQueue(root.resolve())
+    teacher = TeacherSmoke(queue.root, runs.resolve())
+    assets = Path("annotation-web/dist").resolve()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -33,6 +41,7 @@ def create_app(root: Path) -> FastAPI:
             except sqlite3.OperationalError as exc:
                 raise RuntimeError("Worker ingest sudah berjalan untuk folder data ini.") from exc
             queue.initialize()
+            teacher.recover()
             queue.stop.clear()
             worker = Thread(target=queue.run, name="youtube-ingest-worker")
             worker.start()
@@ -41,6 +50,7 @@ def create_app(root: Path) -> FastAPI:
             finally:
                 queue.stop.set()
                 queue.wake.set()
+                teacher.shutdown()
                 worker.join()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -95,6 +105,79 @@ def create_app(root: Path) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @app.get("/teacher", response_class=HTMLResponse)
+    def teacher_page() -> str:
+        return (
+            files("qwen3_asr_diarization")
+            .joinpath("teacher_smoke.html")
+            .read_text(encoding="utf-8")
+        )
+
+    @app.get("/api/teacher")
+    def teacher_status() -> dict[str, Any]:
+        return {
+            "episodes": [
+                {"id": episode, "title": item["title"], "duration_s": item["record"]["duration_s"]}
+                for episode, item in teacher.episodes().items()
+            ],
+            "runs": teacher.history(),
+            "missing_models": teacher.missing_models(),
+            "aligner_missing_models": {
+                name: teacher.missing_models(name) for name in ("scicom", "qwen3")
+            },
+            "editor_ready": (assets / "index.html").is_file(),
+        }
+
+    @app.post("/api/teacher")
+    def start_teacher(
+        episode_id: str,
+        aligner: Literal["scicom", "qwen3"] = "scicom",
+        x_ingest_ui: str | None = Header(None),
+    ) -> dict[str, Any]:
+        if x_ingest_ui != "1":
+            raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
+        try:
+            return teacher.start(episode_id, aligner)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.get("/api/teacher/{run_id}/log", response_class=PlainTextResponse)
+    def teacher_log(run_id: str) -> str:
+        try:
+            teacher.state(run_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Run tidak ditemukan.") from exc
+        log = teacher.runs / run_id / "teacher.log"
+        if not log.is_file():
+            return ""
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 12000))
+            return stream.read(12000).decode("utf-8", errors="replace").replace("\r", "\n")
+
+    @lru_cache(maxsize=3)
+    def editor(run_id: str) -> FastAPI:
+        state = teacher.state(run_id)
+        if state["status"] != "complete" or not (assets / "index.html").is_file():
+            raise FileNotFoundError(run_id)
+        run = teacher.runs / run_id
+        return create_editor(
+            run / "annotation.sqlite",
+            teacher.audio,
+            state["episode_id"],
+            assets,
+            export_root=run / "exports",
+        )
+
+    async def serve_editor(scope: Scope, receive: Receive, send: Send) -> None:
+        run_id = scope["path_params"]["run_id"]
+        endpoint: ASGIApp
+        try:
+            endpoint = await run_in_threadpool(editor, run_id)
+        except (ValueError, OSError):
+            endpoint = PlainTextResponse("Draf atau build editor belum tersedia.", status_code=404)
+        await endpoint(scope, receive, send)
+
+    app.mount("/teacher/editor/{run_id}", serve_editor)
     return app
 
 

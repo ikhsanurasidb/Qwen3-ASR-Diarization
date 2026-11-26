@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teacher Draft</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color: #18283d; background: #edf2f7 }
+  * { box-sizing: border-box }
+  body { margin: 0 }
+  header { background: #12263e; color: white; border-bottom: 3px solid #467ae8 }
+  header a { color: #caddff }
+  .wrap { max-width: 1240px; margin: auto; padding: 1.25rem clamp(1rem, 4vw, 2.5rem) }
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem }
+  main { display: grid; gap: 1rem }
+  h1, h2 { margin: 0 }
+  h1 { font-size: clamp(1.5rem, 4vw, 2rem) }
+  h2 { font-size: 1.1rem }
+  section { min-width: 0; background: white; border: 1px solid #d5e0ec; border-radius: .65rem; padding: 1rem }
+  form { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; margin-top: .75rem }
+  label { flex: 1 1 20rem; display: grid; gap: .25rem; min-width: 0 }
+  .aligner { flex: 0 1 15rem }
+  select, button, .action { font: inherit; min-height: 36px; border: 1px solid #b9cbe0; border-radius: .4rem; padding: .3rem .65rem; color: #213650; background: white }
+  select { width: 100%; text-overflow: ellipsis }
+  button { cursor: pointer }
+  button:disabled { opacity: .5; cursor: default }
+  button.primary { background: #245cc9; color: white; border-color: #245cc9 }
+  :focus-visible { outline: 2px solid #245cc9; outline-offset: 2px }
+  .muted { color: #52657e }
+  #message { min-height: 1.5rem; margin-bottom: 0 }
+  .scroll { overflow-x: auto }
+  table { border-collapse: collapse; width: 100%; margin-top: .5rem }
+  th, td { padding: .6rem .5rem; border-bottom: 1px solid #d5e0ec; text-align: left }
+  th { color: #415874; font-size: .85rem; white-space: nowrap }
+  .actions { display: flex; flex-wrap: wrap; gap: .4rem }
+  .action { white-space: nowrap; text-decoration: none; color: #174eac }
+  #stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .6rem; margin: .8rem 0 }
+  #stages div { border: 1px solid #d5e0ec; border-radius: .4rem; padding: .55rem .7rem }
+  #stages dd { margin: .15rem 0 0; font-weight: 600 }
+  pre { max-height: 25rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
+</style>
+<header><div class="wrap bar"><h1>Teacher Draft</h1><nav><a href="/">Ingest YouTube</a></nav></div></header>
+<main class="wrap">
+  <section aria-labelledby="run-title">
+    <h2 id="run-title">Uji satu episode train</h2>
+    <p class="muted">Qwen ASR dan Sortformer lokal · CUDA 0 · BF16</p>
+    <p class="muted">Manifest dan slot pembicara sementara. Cocokkan slot dengan suara di editor.</p>
+    <form id="form">
+      <label>Episode dengan WAV dan receipt
+        <select id="episode" required><option value="">Memuat…</option></select>
+      </label>
+      <label class="aligner">Aligner
+        <select id="aligner">
+          <option value="scicom">Scicom</option>
+          <option value="qwen3">Qwen3 (eksperimental)</option>
+        </select>
+      </label>
+      <button class="primary" id="start" disabled>Buat draf</button>
+    </form>
+    <p id="prerequisites" class="muted"></p>
+    <p id="message" role="status"></p>
+  </section>
+  <section aria-labelledby="history-title">
+    <h2 id="history-title">Riwayat run</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Episode</th><th>Aligner</th><th>Status</th><th>Waktu proses</th><th>Peak VRAM (sampel GPU)</th><th>Aksi</th></tr></thead>
+      <tbody id="runs"><tr><td colspan="6">Belum ada run.</td></tr></tbody>
+    </table></div>
+  </section>
+  <section id="log-panel" hidden aria-labelledby="log-title">
+    <h2 id="log-title">Tahapan dan log teacher</h2>
+    <p id="run-detail" class="muted"></p>
+    <dl id="stages">
+      <div><dt>Diarization · Sortformer</dt><dd data-stage="diarization"></dd></div>
+      <div><dt>ASR · Qwen</dt><dd data-stage="asr"></dd></div>
+      <div><dt id="alignment-stage">Alignment</dt><dd data-stage="alignment"></dd></div>
+    </dl>
+    <p id="stage-note" class="muted"></p>
+    <pre id="log" tabindex="0"></pre>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const labels = {teacher: "Teacher berjalan", importing: "Impor ke editor", complete: "Selesai",
+    failed: "Gagal", interrupted: "Terhenti"};
+  const alignerLabel = name => name === "qwen3" ? "Qwen3 (eksperimental)" : "Scicom";
+  let state;
+  let selectedRun;
+  let pending = false;
+  let optionsKey = "";
+  let historyKey = "";
+
+  function clock(seconds) {
+    const value = Math.max(0, Math.floor(seconds));
+    return Math.floor(value / 60) + "m " + value % 60 + "d";
+  }
+
+  function render() {
+    const {episodes, runs, aligner_missing_models, editor_ready} = state;
+    const aligner = $("aligner").value;
+    const missing_models = aligner_missing_models[aligner];
+    const before = $("episode").value;
+    const key = JSON.stringify(episodes);
+    if (key !== optionsKey) {
+      optionsKey = key;
+      $("episode").replaceChildren(new Option("Pilih episode train", ""), ...episodes.map(item =>
+        new Option(item.id + " · " + item.title + " · " + clock(item.duration_s), item.id)));
+      if (episodes.some(item => item.id === before)) $("episode").value = before;
+      else if (episodes.some(item => item.id === "EP148")) $("episode").value = "EP148";
+    }
+    const active = runs.some(run => ["teacher", "importing"].includes(run.status));
+    $("start").disabled = pending || active || !$("episode").value || !!missing_models.length;
+    $("prerequisites").textContent = [
+      missing_models.length ? "Model belum ditemukan: " + missing_models.join(", ") : "",
+      aligner === "qwen3" ? "Bahasa Indonesia di luar daftar dukungan resmi Qwen3-ForcedAligner." : "",
+      !episodes.length ? "Belum ada episode train yang siap." : "",
+      !editor_ready ? "Build editor dengan npm.cmd --prefix annotation-web run build." : "",
+      active ? "Biarkan server tetap berjalan. Halaman bisa dimuat ulang." : ""
+    ].filter(Boolean).join(" ");
+    const keyRuns = JSON.stringify([runs, editor_ready]);
+    if (keyRuns !== historyKey && runs.length) {
+      historyKey = keyRuns;
+      $("runs").replaceChildren(...runs.map(run => {
+        const tr = document.createElement("tr");
+        tr.insertCell().textContent = run.episode_id + " · " + run.title;
+        tr.insertCell().textContent = alignerLabel(run.aligner);
+        tr.insertCell().textContent = labels[run.status];
+        tr.insertCell().dataset.elapsed = run.run_id;
+        tr.insertCell().textContent = run.sampled_peak_mib == null ? "—" : run.sampled_peak_mib + " MiB";
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Lihat log";
+        button.onclick = () => { selectedRun = run.run_id; void refreshLog().catch(showError); };
+        actions.append(button);
+        if (run.status === "complete" && editor_ready) {
+          const link = document.createElement("a");
+          link.className = "action";
+          link.href = "/teacher/editor/" + encodeURIComponent(run.run_id) + "/";
+          link.textContent = "Buka editor";
+          actions.append(link);
+        }
+        tr.insertCell().append(actions);
+        return tr;
+      }));
+    }
+    for (const cell of document.querySelectorAll("[data-elapsed]")) {
+      const run = runs.find(item => item.run_id === cell.dataset.elapsed);
+      cell.textContent = clock((run.ended_at ?? Date.now() / 1000) - run.started_at);
+    }
+  }
+
+  function showError(error) { $("message").textContent = error.message; }
+
+  async function refreshLog() {
+    const run = state.runs.find(item => item.run_id === selectedRun);
+    if (!run) return;
+    $("log-panel").hidden = false;
+    $("run-detail").textContent = run.run_id + (run.error ? " · " + run.error : "");
+    $("alignment-stage").textContent = "Alignment · " + alignerLabel(run.aligner);
+    const stages = run.stages ?? {};
+    const oldRun = run.status === "complete" && !Object.keys(stages).length;
+    for (const cell of document.querySelectorAll("[data-stage]")) {
+      const name = cell.dataset.stage;
+      const elapsed = stages[name];
+      if (typeof elapsed === "number") {
+        const duration = elapsed >= 60 ? clock(elapsed) : elapsed.toFixed(2) + " detik";
+        cell.textContent = "Selesai · " + duration;
+      } else if (elapsed === null) {
+        cell.textContent = run.status === "failed" ? "Gagal"
+          : run.status === "interrupted" ? "Terhenti" : "Berjalan";
+      } else {
+        cell.textContent = oldRun ? "Selesai · —" : "Belum dimulai";
+      }
+    }
+    $("stage-note").textContent = oldRun
+      ? "Run ini selesai sebelum durasi per tahap mulai dicatat."
+      : "Durasi tiap tahap mencakup pemuatan model dan pemrosesan audio.";
+    const response = await fetch("/api/teacher/" + encodeURIComponent(run.run_id) + "/log", {cache: "no-store"});
+    if (!response.ok) throw new Error("Log belum tersedia.");
+    const log = await response.text();
+    if (selectedRun !== run.run_id) return;
+    const view = $("log");
+    const follow = view.scrollHeight - view.scrollTop - view.clientHeight < 25;
+    view.textContent = log || "Menunggu output proses…";
+    if (follow) view.scrollTop = view.scrollHeight;
+  }
+
+  async function refresh() {
+    const response = await fetch("/api/teacher", {cache: "no-store"});
+    if (!response.ok) throw new Error("Status teacher tidak tersedia.");
+    state = await response.json();
+    selectedRun ||= state.runs[0]?.run_id;
+    render();
+    await refreshLog();
+  }
+
+  $("episode").onchange = render;
+  $("aligner").onchange = render;
+  $("form").onsubmit = async event => {
+    event.preventDefault();
+    pending = true;
+    render();
+    try {
+      const query = new URLSearchParams({episode_id: $("episode").value, aligner: $("aligner").value});
+      const response = await fetch("/api/teacher?" + query,
+        {method: "POST", headers: {"X-Ingest-UI": "1"}});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail);
+      selectedRun = data.run_id;
+      $("message").textContent = "Teacher dimulai.";
+      await refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      pending = false;
+      render();
+    }
+  };
+
+  async function poll() {
+    try { await refresh(); } catch (error) { showError(error); }
+    setTimeout(poll, 2500);
+  }
+  poll();
+</script>
+</html>
