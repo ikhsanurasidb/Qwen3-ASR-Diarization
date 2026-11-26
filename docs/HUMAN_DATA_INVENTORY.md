@@ -34,3 +34,27 @@ Periksa kemunculan ulang host/tamu dengan mendengarkan konteks yang cukup, bukan
 - Apakah ada batas retensi, atribusi sumber atau pembatasan publikasi data yang harus dicatat?
 
 Setelah baris inventaris terisi dan diverifikasi, lanjutkan A05 untuk inspeksi/konversi dan H02 untuk penguncian partisi. Enam episode test gold ditetapkan sebelum pelatihan atau seleksi model.
+
+## H02 · Audit dan penguncian split
+
+1. Periksa izin, dengarkan downmix, dan cocokkan `person_id` lintas kanal.
+   Catat episode yang disertakan atau dikeluarkan. Gunakan `included` atau
+   `excluded` pada `include_status`. Catat ID rujukan izin dan alasan
+   eksklusi di CSV.
+2. Buat manifest sesuai kontrak A02 dari receipt A05 dan daftar identitas.
+   Tetapkan satu partisi untuk setiap komponen episode–pembicara. Pilih
+   enam episode test dan kelompok dev terpisah sebelum pemodelan. Sebutan
+   gold di sini merujuk episode yang ditetapkan untuk dianotasi pada H04.
+3. Jalankan `qwen-diar audit-split data/proposed.jsonl --audio-root data/wav16k`.
+   Tinjau laporan durasi, komponen lintas kanal dan hasil deduplikasi.
+   Simpan keputusan audit dan alasan pemilihan dev/test di catatan privat.
+4. Setelah pemeriksaan manusia selesai, jalankan perintah berikut.
+
+```sh
+python scripts/lock_split.py data/proposed.jsonl data/locked --inventory data/inventory.csv --audio-root data/wav16k --reviewer REVIEWER_ID --review-notes data/h02-review.md
+```
+
+Paket lock memuat manifest yang sudah diaudit, hash manifest, inventaris dan
+catatan audit, serta durasi dan jumlah episode tiap split. Simpan inventaris
+dan catatan asli bersama bukti izin di penyimpanan dengan akses terbatas.
+Gunakan manifest paket tersebut untuk generasi draf dan jendela latih.
