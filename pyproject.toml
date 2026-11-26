@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
+web = ["fastapi>=0.115", "starlette>=0.40", "uvicorn>=0.30"]
 annotation = ["soundfile>=0.12", "numpy>=1.26"]
 teacher = ["qwen-asr", "soundfile>=0.12"]
 gpu = ["torch", "torchaudio", "transformers", "nemo_toolkit[asr]"]
@@ -34,4 +35,8 @@ warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
 module = "torch"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["fastapi", "fastapi.*", "uvicorn"]
 ignore_missing_imports = true
