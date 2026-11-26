@@ -27,6 +27,7 @@ $py = ".\.venv\Scripts\python.exe"
 $qwen = ".\.venv\Scripts\qwen-diar.exe"
 & $py -m pip install --upgrade pip
 & $py -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+& $py -m pip install "meeteval @ git+https://github.com/fgnt/meeteval.git@0c2f67dfa160b4f39234a576e915dbf8de686f30"
 & $py -m pip install -e ".[dev,web,head,scoring]"
 & $py -m pip check
 & $qwen doctor
@@ -38,8 +39,8 @@ git rev-parse HEAD | Set-Content -Encoding ascii runs/revision.txt
 ```
 
 Pemanggilan executable venv langsung menghindari kebutuhan mengubah kebijakan
-eksekusi PowerShell untuk aktivasi. Jika paket scoring gagal dipasang, ulangi
-setup native dengan `.[dev,web,head]` dan kerjakan scoring dari WSL2.
+eksekusi PowerShell untuk aktivasi. MeetEval dipasang dari revisi upstream yang memuat perbaikan build MSVC.
+Jika paket scoring tetap gagal dipasang, ulangi setup native dengan `.[dev,web,head]` dan kerjakan scoring dari WSL2.
 Reproduksi environment dengan versi pada catatan paket setelah wheel Torch
 platform tersebut dipasang. Pakai [pemilih PyTorch](https://pytorch.org/get-started/locally/)
 dan lock npm yang dilacak repo. [Persyaratan Node untuk Vite](https://vite.dev/guide/)

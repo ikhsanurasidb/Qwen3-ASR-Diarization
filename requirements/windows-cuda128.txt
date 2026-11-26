@@ -5,3 +5,5 @@ torchaudio==2.10.0+cu128
 qwen-asr==0.0.6
 transformers==4.57.6
 nemo-toolkit==3.0.0
+# The PyPI 0.4.3 source archive predates the upstream MSVC build fix.
+meeteval @ git+https://github.com/fgnt/meeteval.git@0c2f67dfa160b4f39234a576e915dbf8de686f30
