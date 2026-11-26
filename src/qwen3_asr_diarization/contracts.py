@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import math
-from datetime import datetime
-from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
-from typing import Any
 import wave
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path, PurePosixPath
+from typing import Any, cast
 
 
 class ContractError(ValueError):
@@ -101,7 +101,9 @@ def parse_episode_record(value: Any, line_number: int) -> EpisodeRecord:
         raise ContractError(f"line {line_number}: 'duration_s' must be numeric seconds")
     duration_s = float(duration_s)
     if not math.isfinite(duration_s) or duration_s <= 0:
-        raise ContractError(f"line {line_number}: 'duration_s' must be finite and greater than zero")
+        raise ContractError(
+            f"line {line_number}: 'duration_s' must be finite and greater than zero"
+        )
 
     audio_path = _require_string(value, "audio_path", line_number).replace("\\", "/")
     parsed_path = PurePosixPath(audio_path)
@@ -109,7 +111,11 @@ def parse_episode_record(value: Any, line_number: int) -> EpisodeRecord:
         raise ContractError(f"line {line_number}: 'audio_path' must be a safe relative path")
 
     sample_rate_hz = value.get("sample_rate_hz")
-    if isinstance(sample_rate_hz, bool) or not isinstance(sample_rate_hz, int) or sample_rate_hz <= 0:
+    if (
+        isinstance(sample_rate_hz, bool)
+        or not isinstance(sample_rate_hz, int)
+        or sample_rate_hz <= 0
+    ):
         raise ContractError(f"line {line_number}: 'sample_rate_hz' must be a positive integer")
     channels = value.get("channels")
     if isinstance(channels, bool) or not isinstance(channels, int) or channels <= 0:
@@ -117,7 +123,9 @@ def parse_episode_record(value: Any, line_number: int) -> EpisodeRecord:
 
     audio_sha256 = _require_string(value, "audio_sha256", line_number).lower()
     if len(audio_sha256) != 64 or any(char not in "0123456789abcdef" for char in audio_sha256):
-        raise ContractError(f"line {line_number}: 'audio_sha256' must contain 64 hexadecimal characters")
+        raise ContractError(
+            f"line {line_number}: 'audio_sha256' must contain 64 hexadecimal characters"
+        )
 
     return EpisodeRecord(
         episode_id=episode_id,
@@ -143,14 +151,18 @@ def parse_interval_record(value: Any, line_number: int, duration_s: float) -> In
 
     start_s = value.get("start_s")
     end_s = value.get("end_s")
-    if any(isinstance(point, bool) or not isinstance(point, (int, float)) for point in (start_s, end_s)):
+    if any(
+        isinstance(point, bool) or not isinstance(point, (int, float)) for point in (start_s, end_s)
+    ):
         raise ContractError(f"line {line_number}: interval endpoints must be numeric seconds")
-    start_s = float(start_s)
-    end_s = float(end_s)
+    start_s = float(cast(int | float, start_s))
+    end_s = float(cast(int | float, end_s))
     if not math.isfinite(start_s) or not math.isfinite(end_s) or start_s < 0 or end_s <= start_s:
         raise ContractError(f"line {line_number}: interval must satisfy 0 <= start_s < end_s")
     if end_s > duration_s:
-        raise ContractError(f"line {line_number}: end_s {end_s} exceeds episode duration {duration_s}")
+        raise ContractError(
+            f"line {line_number}: end_s {end_s} exceeds episode duration {duration_s}"
+        )
 
     speaker_id = value.get("speaker_id")
     if kind in {"speech", "overlap"}:
@@ -185,7 +197,9 @@ def load_manifest(path: Path, audio_root: Path | None = None) -> list[EpisodeRec
                 raise ContractError(f"line {line_number}: invalid JSON: {exc.msg}") from exc
             record = parse_episode_record(raw_record, line_number)
             if record.episode_id in seen_ids:
-                raise ContractError(f"line {line_number}: duplicate episode_id '{record.episode_id}'")
+                raise ContractError(
+                    f"line {line_number}: duplicate episode_id '{record.episode_id}'"
+                )
             seen_ids.add(record.episode_id)
             for person_id in record.person_ids:
                 previous_split = person_splits.setdefault(person_id, record.split)
@@ -200,17 +214,23 @@ def load_manifest(path: Path, audio_root: Path | None = None) -> list[EpisodeRec
                 if not audio_file.is_relative_to(resolved_root):
                     raise ContractError(f"line {line_number}: audio_path escapes the audio root")
                 if not audio_file.is_file():
-                    raise ContractError(f"line {line_number}: audio file does not exist: {record.audio_path}")
+                    raise ContractError(
+                        f"line {line_number}: audio file does not exist: {record.audio_path}"
+                    )
                 digest = _sha256_file(audio_file)
                 if digest != record.audio_sha256:
-                    raise ContractError(f"line {line_number}: audio_sha256 does not match file contents")
+                    raise ContractError(
+                        f"line {line_number}: audio_sha256 does not match file contents"
+                    )
                 try:
                     with wave.open(str(audio_file), "rb") as wav:
                         sample_rate_hz = wav.getframerate()
                         channels = wav.getnchannels()
                         frame_count = wav.getnframes()
                 except (wave.Error, EOFError) as exc:
-                    raise ContractError(f"line {line_number}: audio file is not a readable WAV") from exc
+                    raise ContractError(
+                        f"line {line_number}: audio file is not a readable WAV"
+                    ) from exc
                 actual_duration_s = frame_count / sample_rate_hz
                 if sample_rate_hz != record.sample_rate_hz or channels != record.channels:
                     raise ContractError(
@@ -281,9 +301,14 @@ def load_uem(path: Path, episodes: list[EpisodeRecord]) -> list[tuple[str, float
                 for point in (start_s, end_s)
             ):
                 raise ContractError(f"line {line_number}: UEM endpoints must be numeric seconds")
-            start_s = float(start_s)
-            end_s = float(end_s)
-            if not math.isfinite(start_s) or not math.isfinite(end_s) or start_s < 0 or end_s <= start_s:
+            start_s = float(cast(int | float, start_s))
+            end_s = float(cast(int | float, end_s))
+            if (
+                not math.isfinite(start_s)
+                or not math.isfinite(end_s)
+                or start_s < 0
+                or end_s <= start_s
+            ):
                 raise ContractError(f"line {line_number}: UEM must satisfy 0 <= start_s < end_s")
             if end_s > episode_by_id[episode_id].duration_s:
                 raise ContractError(f"line {line_number}: UEM end exceeds episode duration")
@@ -326,8 +351,8 @@ def validate_run_metadata(path: Path) -> dict[str, Any]:
         if not isinstance(value[key], dict):
             raise ContractError(f"{key} must be a JSON object")
     try:
-        timestamp = datetime.fromisoformat(value["created_at"].replace("Z", "+00:00"))
-    except (AttributeError, ValueError) as exc:
+        timestamp = datetime.fromisoformat(value["created_at"])
+    except (TypeError, ValueError) as exc:
         raise ContractError("created_at must be an ISO 8601 timestamp") from exc
     if timestamp.tzinfo is None:
         raise ContractError("created_at must include a timezone")
@@ -352,7 +377,7 @@ def load_words(path: Path, episodes: list[EpisodeRecord]) -> list[dict[str, Any]
             if episode_id not in episode_by_id:
                 raise ContractError(f"line {line_number}: unknown episode_id '{episode_id}'")
             word_id = _require_string(value, "word_id", line_number)
-            text = _require_string(value, "text", line_number)
+            _require_string(value, "text", line_number)
             identity = (episode_id, word_id)
             if identity in seen_word_ids:
                 raise ContractError(f"line {line_number}: duplicate word_id '{word_id}'")
@@ -377,9 +402,11 @@ def load_words(path: Path, episodes: list[EpisodeRecord]) -> list[dict[str, Any]
                     isinstance(point, bool) or not isinstance(point, (int, float))
                     for point in (start_s, end_s)
                 ):
-                    raise ContractError(f"line {line_number}: word endpoints must be numeric seconds")
-                start_s = float(start_s)
-                end_s = float(end_s)
+                    raise ContractError(
+                        f"line {line_number}: word endpoints must be numeric seconds"
+                    )
+                start_s = float(cast(int | float, start_s))
+                end_s = float(cast(int | float, end_s))
                 if (
                     not math.isfinite(start_s)
                     or not math.isfinite(end_s)

@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
-import subprocess
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -61,7 +61,7 @@ def _doctor(check_gpu: bool) -> int:
     return int(failed)
 
 
-def _validate_manifest(manifest_path: Path, audio_root: Path) -> int:
+def _validate_manifest(manifest_path: Path, audio_root: Path | None) -> int:
     try:
         records = load_manifest(manifest_path, audio_root=audio_root)
     except (OSError, json.JSONDecodeError, ContractError) as exc:
@@ -120,14 +120,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    doctor_parser = commands.add_parser("doctor", help="Check local tools and optional GPU runtime.")
+    doctor_parser = commands.add_parser(
+        "doctor", help="Check local tools and optional GPU runtime."
+    )
     doctor_parser.add_argument(
         "--gpu",
         action="store_true",
         help="Run a real PyTorch CUDA operation. Requires a working CUDA installation.",
     )
 
-    manifest_parser = commands.add_parser("validate-manifest", help="Validate episode JSONL records.")
+    manifest_parser = commands.add_parser(
+        "validate-manifest", help="Validate episode JSONL records."
+    )
     manifest_parser.add_argument("manifest", type=Path)
     manifest_parser.add_argument(
         "--audio-root",

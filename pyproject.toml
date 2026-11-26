@@ -15,7 +15,7 @@ annotation = ["soundfile>=0.12", "numpy>=1.26"]
 teacher = ["qwen-asr", "soundfile>=0.12"]
 gpu = ["torch", "torchaudio", "transformers", "nemo_toolkit[asr]"]
 scoring = ["pyannote.metrics", "meeteval"]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
 
 [project.scripts]
 qwen-diar = "qwen3_asr_diarization.cli:main"
@@ -26,3 +26,12 @@ where = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = "torch"
+ignore_missing_imports = true

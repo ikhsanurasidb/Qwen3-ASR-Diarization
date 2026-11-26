@@ -7,7 +7,6 @@ from pathlib import Path
 
 from qwen3_asr_diarization.contracts import ContractError, load_intervals, load_manifest
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 

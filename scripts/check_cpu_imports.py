@@ -1,0 +1,46 @@
+"""Keep GPU dependencies out of the CPU package's normal import path."""
+
+import ast
+from pathlib import Path
+
+MODEL_PACKAGES = {"torch", "torchaudio", "transformers", "nemo", "qwen_asr"}
+PACKAGE = Path(__file__).resolve().parents[1] / "src" / "qwen3_asr_diarization"
+
+
+def main() -> None:
+    errors = []
+    for path in sorted(PACKAGE.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed = {
+            child
+            for function in tree.body
+            if path == PACKAGE / "cli.py"
+            and isinstance(function, ast.FunctionDef)
+            and function.name == "_doctor"
+            for guard in function.body
+            if isinstance(guard, ast.If)
+            and isinstance(guard.test, ast.Name)
+            and guard.test.id == "check_gpu"
+            for statement in guard.body
+            for child in ast.walk(statement)
+        }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                modules = [node.module or ""]
+            else:
+                continue
+            for module in modules:
+                root = module.split(".")[0]
+                if root in MODEL_PACKAGES and (root != "torch" or node not in allowed):
+                    errors.append(
+                        f"{path.name}:{node.lineno}: move {module} to an opt-in backend "
+                        "and keep model imports behind its runtime entry point"
+                    )
+    if errors:
+        raise SystemExit("\n".join(errors))
+
+
+if __name__ == "__main__":
+    main()
