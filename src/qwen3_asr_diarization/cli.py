@@ -8,6 +8,8 @@ import json
 import shutil
 import subprocess
 import sys
+import wave
+from dataclasses import asdict
 from pathlib import Path
 
 from qwen3_asr_diarization.contracts import (
@@ -18,6 +20,7 @@ from qwen3_asr_diarization.contracts import (
     load_words,
     validate_run_metadata,
 )
+from qwen3_asr_diarization.ingest import audit_split, ingest_audio
 
 
 def _doctor(check_gpu: bool) -> int:
@@ -120,6 +123,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    ingest_parser = commands.add_parser("ingest-audio", help="Normalize a local audio file.")
+    ingest_parser.add_argument("source", type=Path)
+    ingest_parser.add_argument("--audio-root", type=Path, required=True)
+
+    audit_parser = commands.add_parser("audit-split", help="Audit a proposed episode manifest.")
+    audit_parser.add_argument("manifest", type=Path)
+    audit_parser.add_argument("--audio-root", type=Path)
+
     doctor_parser = commands.add_parser(
         "doctor", help="Check local tools and optional GPU runtime."
     )
@@ -163,6 +174,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command in {"ingest-audio", "audit-split"}:
+        try:
+            if args.command == "ingest-audio":
+                print(json.dumps(asdict(ingest_audio(args.source, args.audio_root)), indent=2))
+                return 0
+            episodes = load_manifest(args.manifest, args.audio_root, check_split=False)
+            report, valid = audit_split(episodes)
+            print(json.dumps(report, indent=2))
+            return 0 if valid else 1
+        except (OSError, EOFError, wave.Error, ContractError) as exc:
+            print(f"{args.command}: {exc}", file=sys.stderr)
+            return 1
     if args.command == "doctor":
         return _doctor(args.gpu)
     if args.command == "validate-manifest":

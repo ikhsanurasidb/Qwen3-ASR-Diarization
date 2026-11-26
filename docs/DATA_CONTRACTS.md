@@ -45,3 +45,28 @@ Fixture runnable tersedia pada `fixtures/`. Validasi bundle:
 ```sh
 qwen-diar validate-bundle fixtures/manifest.jsonl fixtures/intervals.jsonl fixtures/uem.jsonl fixtures/words.jsonl fixtures/run_metadata.json
 ```
+
+## Ingest dan audit split
+
+Untuk setiap sumber lokal yang sudah diverifikasi di inventaris H01, jalankan
+perintah berikut. Gunakan root audio di filesystem lokal yang mendukung hard
+link, misalnya NTFS atau ext4.
+
+```sh
+qwen-diar ingest-audio "fixtures/fixture_silence_overlap_partial.wav" --audio-root "data/wav16k"
+qwen-diar audit-split fixtures/manifest.jsonl --audio-root fixtures
+```
+
+Ingest mencetak JSON berisi SHA-256 sumber dan WAV hasil, jumlah sampel, durasi,
+sample rate, jumlah kanal dan path relatif ke root audio. Simpan receipt untuk
+melacak sumber. Impor ulang menggunakan WAV yang sama jika hash hasil konversi
+sama. Untuk manifest, salin metadata WAV dari receipt dan tambahkan identitas,
+pemetaan pembicara dan split usulan dari inventaris. Simpan sumber dan hasil
+konversi di luar berkas yang dilacak Git.
+
+Jalankan `qwen-diar audit-split MANIFEST --audio-root ROOT` untuk memeriksa WAV,
+durasi, komponen terhubung lintas kanal, irisan orang di antara partisi dan
+hash audio yang dipakai lebih dari sekali. Exit code 1 dengan laporan JSON
+menandakan kebocoran identitas atau audio duplikat. Pindahkan seluruh komponen
+ke satu partisi dan tinjau duplikat sebelum mengulang audit. Penetapan enam
+episode test dan penguncian manifest tetap dilakukan di H02.

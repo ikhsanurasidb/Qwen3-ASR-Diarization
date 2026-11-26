@@ -46,7 +46,7 @@ _INTERVAL_KINDS = {"speech", "silence", "overlap"}
 _PROVENANCE = {"teacher", "human", "aligner", "imported"}
 
 
-def _sha256_file(path: Path) -> str:
+def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as audio_file:
         for chunk in iter(lambda: audio_file.read(1024 * 1024), b""):
@@ -183,7 +183,9 @@ def parse_interval_record(value: Any, line_number: int, duration_s: float) -> In
     return IntervalRecord(episode_id, start_s, end_s, speaker_id, kind, text, provenance)
 
 
-def load_manifest(path: Path, audio_root: Path | None = None) -> list[EpisodeRecord]:
+def load_manifest(
+    path: Path, audio_root: Path | None = None, *, check_split: bool = True
+) -> list[EpisodeRecord]:
     records: list[EpisodeRecord] = []
     seen_ids: set[str] = set()
     person_splits: dict[str, str] = {}
@@ -203,7 +205,7 @@ def load_manifest(path: Path, audio_root: Path | None = None) -> list[EpisodeRec
             seen_ids.add(record.episode_id)
             for person_id in record.person_ids:
                 previous_split = person_splits.setdefault(person_id, record.split)
-                if previous_split != record.split:
+                if check_split and previous_split != record.split:
                     raise ContractError(
                         f"line {line_number}: person_id '{person_id}' occurs in both "
                         f"'{previous_split}' and '{record.split}' splits"
@@ -217,7 +219,7 @@ def load_manifest(path: Path, audio_root: Path | None = None) -> list[EpisodeRec
                     raise ContractError(
                         f"line {line_number}: audio file does not exist: {record.audio_path}"
                     )
-                digest = _sha256_file(audio_file)
+                digest = sha256_file(audio_file)
                 if digest != record.audio_sha256:
                     raise ContractError(
                         f"line {line_number}: audio_sha256 does not match file contents"
