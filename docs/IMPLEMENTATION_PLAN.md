@@ -18,6 +18,7 @@ Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi
 - **A14 siap pilot:** grid sampel dan trace state speaker cache/FIFO lolos fixture CPU. Bobot NeMo asli menunggu H03.
 - **A15 siap pilot:** tiga varian berlatih pada fixture CPU dan checkpoint weighted berhasil dilanjutkan. Validasi GPU menunggu H05.
 - **A16 siap pilot:** shared, FIFO-only, modular dan dua atribusi menghasilkan paket yang dapat dinilai pada matriks sintetis CPU. Benchmark penelitian menunggu H06.
+- **A17 selesai:** panduan Linux tersedia dari fixture CPU sampai operasi workstation GPU.
 - **A11 selesai:** kedua metode atribusi dan fallback diverifikasi dengan contoh panduan dan fixture CPU.
 - **Menunggu input peneliti:** H01 inventaris dan izin sumber podcast. Form pengumpulan ada di [HUMAN_DATA_INVENTORY.md](HUMAN_DATA_INVENTORY.md). Kandidat dan status izin harus diberikan atau diverifikasi manusia sebelum audio nyata diproses.
 - **H02 menunggu H01:** skrip penguncian dan format bukti audit tersedia. Partisi korpus dikunci setelah keputusan peneliti.
