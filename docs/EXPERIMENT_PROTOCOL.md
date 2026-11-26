@@ -48,3 +48,26 @@ Lengkapi per episode lalu agregasi dengan rumus korpus di atas. Jangan isi angka
 ## Reproducibility record
 
 Setiap baris hasil merujuk ke run ID dan menyimpan git revision, episode/audio hash, split manifest hash, seed, model revision, konfigurasi efektif, versi dependency/scorer, mesin, GPU/driver, dtype, backend attention, durasi audio, waktu per tahap, warm-up dan metode pengukuran VRAM. Pisahkan hasil fixture CPU dari pengukuran GPU.
+
+## Scorer dari ekspor episode (A09)
+
+Pasang profil `.[scoring]`. MeetEval dapat dibangun dari sumber bila wheel
+untuk platform/Python tidak tersedia. Di Linux siapkan compiler C++ dan
+header Python sesuai versi venv. Windows bisa menjalankan scorer dalam WSL2
+bila toolchain native belum tersedia.
+
+```sh
+qwen-diar score --pair data/reference-E017 data/hypothesis-E017 --pair data/reference-E018 data/hypothesis-E018
+```
+
+Setiap direktori berisi manifest satu episode, `diar.rttm`, dan
+`transcript.seglst.json`. Referensi juga memuat `uem.jsonl`. SegLST boleh
+berisi satu segmen per kata jika timestamp kata tersedia atau satu segmen per
+giliran. Pengurutan memakai onset, akhir, lalu urutan sumber saat seri.
+DER menggunakan UEM referensi. WER/cpWER memakai teks lengkap yang diberikan.
+Gunakan cakupan kata yang sama pada kedua ekspor jika UEM dipersempit.
+Normalisasi `id-nfkc-casefold-v1` menghapus tag overlap, menormalkan Unicode,
+huruf dan pemisah tanda baca, serta mempertahankan angka dan filler sebagai
+token yang ditulis. Nilai `rate` berupa rasio, dan `null` jika penyebut nol.
+Berkas hipotesis kosong yang valid adalah RTTM kosong dan SegLST `[]`.
+Berkas hilang atau rusak menggagalkan run.

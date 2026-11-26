@@ -40,3 +40,7 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["fastapi", "fastapi.*", "uvicorn"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["pyannote.*", "meeteval.*"]
+ignore_missing_imports = true

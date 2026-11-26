@@ -24,6 +24,7 @@ from qwen3_asr_diarization.contracts import (
 )
 from qwen3_asr_diarization.grid import training_windows
 from qwen3_asr_diarization.ingest import audit_split, ingest_audio
+from qwen3_asr_diarization.scoring import score_corpus
 
 
 def _doctor(check_gpu: bool) -> int:
@@ -126,6 +127,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     add_annotation_commands(commands)
+    scorer = commands.add_parser("score", help="Score paired episode exports.")
+    scorer.add_argument(
+        "--pair",
+        type=Path,
+        nargs=2,
+        action="append",
+        required=True,
+        metavar=("REFERENCE", "HYPOTHESIS"),
+    )
 
     train_parser = commands.add_parser(
         "train-manifest", help="Write independent training windows as JSONL."
@@ -184,6 +194,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command == "score":
+        try:
+            print(
+                json.dumps(
+                    score_corpus([(ref, hyp) for ref, hyp in args.pair]), indent=2, allow_nan=False
+                )
+            )
+        except ImportError as exc:
+            print(f'Scoring requires python -m pip install -e ".[scoring]": {exc}', file=sys.stderr)
+            return 1
+        except (OSError, ValueError) as exc:
+            print(f"score: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if args.command == "annotations":
         return run_annotation_command(args)
     if args.command == "train-manifest":
