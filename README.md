@@ -80,6 +80,42 @@ Use **Ekspor revisi** to export the saved revision. Supply `--reference PATH`
 to the server to score the export against a reference bundle. The reference
 option requires the `scoring` profile. Review both passes before finalization.
 
+## Local YouTube audio ingest
+
+From the repository root, install the YouTube profile in your venv. FFmpeg
+must be on PATH. Node.js 22+ or Deno can run YouTube's JavaScript challenges.
+
+```powershell
+$py = ".\.venv-native-gpu\Scripts\python.exe"
+& $py -m pip install -e ".[youtube]"
+New-Item -ItemType Directory -Force data/private | Out-Null
+& $py -m qwen3_asr_diarization.youtube_ingest_web
+```
+
+Place the Netscape-format cookie export at `data/private/youtube-cookies.txt`.
+Keep it local. The dashboard shows whether it exists and uses a temporary
+copy for yt-dlp. Open <http://127.0.0.1:8766/> to validate
+`data/inventory.csv` and queue one episode or all eligible episodes.
+
+The CSV needs `episode_id,source_url,source_title,permission_status,permission_reference,include_status,proposed_split,duration_s`.
+Only included train, dev, and test rows with confirmed permission and a
+permission reference can be queued. A malformed CSV blocks queueing and
+the page reports the invalid rows.
+
+The server runs one background worker and saves state in
+`data/youtube-ingest.sqlite`. The worker continues when you refresh or close
+the browser. Keep the server running while jobs are processing. Restarting
+the server requeues interrupted jobs. Completed jobs are skipped when
+queueing the same inventory again, and failed jobs can be retried from the
+dashboard.
+
+The worker requests audio-only formats and writes the original stream to
+`data/raw/youtube/`. It then runs the existing PCM16 mono 16 kHz ingest,
+writing the WAV to `data/wav16k/` and the receipt to
+`data/receipts/<episode_id>.json`. The dashboard shows the measured WAV
+duration after ingest. Use the receipts for the proposed manifest and H02
+audit.
+
 ## Full research workflow
 
 See [Linux setup](docs/SETUP_LINUX.md) and

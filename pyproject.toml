@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 web = ["fastapi>=0.115", "starlette>=0.40", "uvicorn>=0.30"]
+youtube = ["qwen3-asr-diarization[web]", "yt-dlp[default]"]
 annotation = ["soundfile>=0.12", "numpy>=1.26"]
 teacher = ["qwen-asr", "soundfile>=0.12"]
 gpu = ["torch", "torchaudio", "transformers", "nemo_toolkit[asr]"]
@@ -24,6 +25,9 @@ qwen-diar = "qwen3_asr_diarization.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+qwen3_asr_diarization = ["youtube_ingest.html"]
 
 [tool.ruff]
 line-length = 100
@@ -39,7 +43,7 @@ module = ["torch", "qwen_asr", "qwen_asr.*", "nemo.*", "numpy"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["fastapi", "fastapi.*", "uvicorn"]
+module = ["fastapi", "fastapi.*", "uvicorn", "yt_dlp", "yt_dlp.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

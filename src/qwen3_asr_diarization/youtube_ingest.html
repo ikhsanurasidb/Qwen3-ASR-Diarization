@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ingest audio YouTube</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color: #18283d; background: #edf2f7 }
+  * { box-sizing: border-box }
+  body { margin: 0 }
+  header { background: #12263e; color: #fff; border-bottom: 3px solid #467ae8 }
+  .wrap { max-width: 1240px; margin: auto; padding: 1.25rem clamp(1rem, 4vw, 2.5rem) }
+  h1 { margin: 0; font-size: clamp(1.5rem, 4vw, 2rem) }
+  h2 { margin: 0; font-size: 1.1rem }
+  p { margin: .35rem 0 }
+  main { display: grid; gap: 1rem }
+  section { background: white; border: 1px solid #d5e0ec; border-radius: .65rem; padding: 1rem }
+  dl { display: flex; flex-wrap: wrap; gap: .8rem 2rem; margin: .7rem 0 0 }
+  dt, small { color: #52657e }
+  dd { margin: 0; font-weight: 600 }
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem }
+  label { display: inline-flex; gap: .5rem; align-items: center }
+  button, select { font: inherit; border: 1px solid #b9cbe0; border-radius: .4rem; min-height: 36px; padding: .3rem .65rem; background: white; color: #213650 }
+  button { cursor: pointer }
+  button.primary { background: #245cc9; color: white; border-color: #245cc9 }
+  button:disabled { opacity: .5; cursor: default }
+  :focus-visible { outline: 2px solid #245cc9; outline-offset: 2px }
+  .scroll { overflow-x: auto }
+  table { border-collapse: collapse; width: 100%; margin-top: .6rem }
+  th, td { padding: .6rem .5rem; border-bottom: 1px solid #d5e0ec; text-align: left; vertical-align: top }
+  th { color: #415874; font-size: .85rem; white-space: nowrap }
+  td:first-child, .split, .duration { white-space: nowrap }
+  td.status { min-width: 10rem; max-width: 25rem; overflow-wrap: anywhere }
+  td small { display: block }
+  progress { display: block; accent-color: #245cc9; width: min(8rem, 100%); margin-top: .25rem }
+  #errors, .failed { color: #9c2431 }
+  .complete { color: #176747 }
+</style>
+<header><div class="wrap"><h1>Ingest audio YouTube</h1></div></header>
+<main class="wrap">
+  <section aria-labelledby="source-title">
+    <h2 id="source-title">Sumber</h2>
+    <dl>
+      <div><dt>inventory.csv</dt><dd id="csv">Memeriksa…</dd></div>
+      <div><dt>private/youtube-cookies.txt</dt><dd id="cookies">Memeriksa…</dd></div>
+      <div><dt>yt-dlp dan FFmpeg</dt><dd id="tools">Memeriksa…</dd></div>
+    </dl>
+    <ul id="errors" hidden></ul>
+  </section>
+  <section aria-labelledby="queue-title">
+    <div class="bar">
+      <h2 id="queue-title">Antrean episode</h2>
+      <div class="bar">
+        <label>Filter
+          <select id="filter">
+            <option value="all">Semua</option>
+            <option value="eligible">Siap ingest</option>
+            <option value="active">Dalam antrean</option>
+            <option value="failed">Gagal</option>
+            <option value="complete">Selesai</option>
+            <option value="skipped">Dilewati</option>
+          </select>
+        </label>
+        <button type="button" id="enqueue" class="primary" disabled>Antrekan semua yang siap</button>
+      </div>
+    </div>
+    <p id="summary"></p>
+    <p id="message" role="status"></p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>ID</th><th>Episode</th><th>Split</th><th>Durasi</th><th>Status</th><th>Aksi</th></tr></thead>
+        <tbody id="episodes"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const labels = {queued: "Menunggu", downloading: "Mengunduh", normalizing: "Normalisasi WAV",
+    failed: "Gagal", complete: "Selesai", eligible: "Siap", skipped: "Dilewati"};
+  const active = new Set(["queued", "downloading", "normalizing"]);
+  let state;
+  let busy = false;
+  let rendered = "";
+
+  function duration(seconds) {
+    if (seconds == null) return "—";
+    const rounded = Math.round(seconds);
+    return Math.floor(rounded / 60) + ":" + String(rounded % 60).padStart(2, "0");
+  }
+
+  function render() {
+    if (!state) return;
+    const {inventory_exists, cookies_ready, tools_ready, errors, jobs, rows} = state;
+    const filter = $("filter").value;
+    const signature = JSON.stringify([state, busy, filter]);
+    if (signature === rendered) return;
+    rendered = signature;
+    $("csv").textContent = !inventory_exists ? "Belum ada" : errors.length ? "Format tidak valid" : "Valid";
+    $("cookies").textContent = cookies_ready ? "Tersedia" : "Belum ada";
+    $("tools").textContent = tools_ready ? "Tersedia" : "Belum siap";
+    $("errors").hidden = !errors.length;
+    $("errors").replaceChildren(...errors.map(error => {
+      const item = document.createElement("li");
+      item.textContent = error;
+      return item;
+    }));
+    const jobsById = new Map(jobs.map(job => [job.episode_id, job]));
+    const episodes = [...rows];
+    const ids = new Set(rows.map(row => row.episode_id));
+    episodes.push(...jobs.filter(job => !ids.has(job.episode_id)));
+    const ready = inventory_exists && !errors.length && cookies_ready && tools_ready && !busy;
+    const actionable = row => row.eligible && [undefined, "failed"].includes(jobsById.get(row.episode_id)?.status);
+    $("enqueue").disabled = !ready || !rows.some(actionable);
+    const eligible = rows.filter(row => row.eligible).length;
+    const complete = jobs.filter(job => job.status === "complete");
+    const total = complete.reduce((sum, job) => sum + job.duration_s, 0);
+    $("summary").textContent = [
+      eligible + " layak", jobs.filter(job => active.has(job.status)).length + " dalam antrean",
+      complete.length + " selesai (" + (total / 3600).toLocaleString("id-ID", {maximumFractionDigits: 2}) + " jam WAV)",
+      jobs.filter(job => job.status === "failed").length + " gagal"
+    ].join(" · ");
+    const focused = document.activeElement?.dataset.episode;
+    $("episodes").replaceChildren();
+    for (const row of episodes) {
+      const job = jobsById.get(row.episode_id);
+      const status = job?.status ?? (row.eligible ? "eligible" : "skipped");
+      if (filter !== "all" && (filter === "active" ? !active.has(status) : filter !== status)) continue;
+      const tr = $("episodes").insertRow();
+      tr.insertCell().textContent = row.episode_id;
+      tr.insertCell().textContent = row.title;
+      tr.insertCell().textContent = row.split ?? "—";
+      tr.cells[2].className = "split";
+      tr.insertCell().textContent = duration(job?.duration_s ?? row.duration_s);
+      tr.cells[3].className = "duration";
+      const cell = tr.insertCell();
+      cell.className = "status " + status;
+      cell.textContent = labels[status];
+      if (status === "downloading") {
+        const progress = document.createElement("progress");
+        progress.max = 100;
+        progress.setAttribute("aria-label", "Unduhan " + row.episode_id);
+        if (job.progress != null) progress.value = job.progress;
+        cell.append(progress);
+      }
+      const detail = [status === "downloading" && job.progress != null ? job.progress.toFixed(0) + "%" : "",
+        job?.detail || row.reason || ""].filter(Boolean).join(" · ");
+      if (detail) {
+        const text = document.createElement("small");
+        text.textContent = detail;
+        cell.append(text);
+      }
+      const actions = tr.insertCell();
+      if (actionable(row)) {
+        const button = document.createElement("button");
+        button.textContent = job ? "Coba ulang" : "Antrekan";
+        button.disabled = !ready;
+        button.dataset.episode = row.episode_id;
+        button.onclick = () => enqueue(row.episode_id);
+        actions.append(button);
+        if (focused === row.episode_id) button.focus({preventScroll: true});
+      }
+    }
+  }
+
+  async function refresh() {
+    const response = await fetch("/api/status", {cache: "no-store"});
+    if (!response.ok) throw new Error("Status server tidak tersedia.");
+    state = await response.json();
+    render();
+  }
+
+  async function enqueue(episode) {
+    if (!episode && !confirm("Antrekan semua episode yang siap, termasuk yang gagal sebelumnya?")) return;
+    busy = true;
+    render();
+    try {
+      const path = episode ? "/api/queue?episode_id=" + encodeURIComponent(episode) : "/api/queue";
+      const response = await fetch(path, {method: "POST", headers: {"X-Ingest-UI": "1"}});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail);
+      $("message").textContent = data.queued + " episode masuk antrean.";
+      await refresh();
+    } catch (error) {
+      $("message").textContent = error.message;
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  $("filter").onchange = render;
+  $("enqueue").onclick = () => enqueue();
+  async function poll() {
+    try {
+      await refresh();
+    } catch {
+      $("message").textContent = "Server belum bisa dihubungi. Mencoba lagi…";
+    } finally {
+      setTimeout(poll, 2000);
+    }
+  }
+  poll();
+</script>
+</html>
