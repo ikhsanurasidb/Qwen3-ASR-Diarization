@@ -32,6 +32,12 @@ def main() -> None:
                 and function.name in {"load_qwen", "load_scicom", "load_nemo"}
                 for statement in function.body
             )
+        if path.name in {"shared_head.py"} and path.parent == PACKAGE:
+            # This optional Torch leaf is loaded by the training/inference entry points only.
+            allowed.update(tree.body)
+            for function in tree.body:
+                if isinstance(function, ast.FunctionDef) and function.name == "build_head":
+                    allowed.update(function.body)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]

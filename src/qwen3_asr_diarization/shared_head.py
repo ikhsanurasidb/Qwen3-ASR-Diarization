@@ -1,0 +1,209 @@
+"""Trainable Qwen projection and streaming Sortformer head (optional PyTorch runtime)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+from torch import Tensor, nn
+
+from qwen3_asr_diarization.contracts import ContractError
+from qwen3_asr_diarization.feature_grid import Contribution, contributions
+from qwen3_asr_diarization.grid import FRAME_SAMPLES, Frame
+
+
+def grid_average(
+    values: Tensor, spans: list[Frame], start: int, end: int
+) -> tuple[Tensor, list[Contribution]]:
+    if start < 0 or start % FRAME_SAMPLES or end <= start or not spans:
+        raise ContractError("expected a nonempty grid-aligned sample range")
+    if len(spans) != len(values) or spans[0].start_sample != start or spans[-1].end_sample != end:
+        raise ContractError("feature intervals must cover the requested audio exactly once")
+    mapping = contributions(spans)
+    rows = (end - start + FRAME_SAMPLES - 1) // FRAME_SAMPLES
+    source_indices = torch.tensor([item.source_index for item in mapping], device=values.device)
+    target_indices = torch.tensor(
+        [item.target_index - start // FRAME_SAMPLES for item in mapping], device=values.device
+    )
+    weights = torch.tensor(
+        [item.overlap for item in mapping], device=values.device, dtype=torch.float32
+    )
+    sums = values.new_zeros((rows, values.shape[-1]), dtype=torch.float32)
+    sums.index_add_(0, target_indices, values[source_indices].float() * weights[:, None])
+    denominators = [min(FRAME_SAMPLES, end - start - i * FRAME_SAMPLES) for i in range(rows)]
+    return sums / weights.new_tensor(denominators)[:, None], mapping
+
+
+@dataclass(frozen=True)
+class StreamConfig:
+    core: int = 340
+    right: int = 40
+    fifo: int = 40
+    update: int = 300
+    cache: int = 188
+
+    def __post_init__(self) -> None:
+        if min(self.core, self.update) <= 0 or min(self.right, self.fifo, self.cache) < 0:
+            raise ValueError("invalid streaming frame sizes")
+
+
+@dataclass
+class StreamState:
+    fifo: Tensor
+    cache: Tensor
+    next_frame: int = 0
+    native: Any = None
+
+
+class FixtureTransformer(nn.Module):
+    """Small CPU surrogate. Checkpoints from this head are labelled fixture-only."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.layer = nn.Linear(192, 192)
+
+    def forward(self, encoder_states: Tensor, encoder_mask: Tensor) -> Tensor:
+        context = encoder_states.mean(dim=1, keepdim=True)
+        return torch.tanh(self.layer(encoder_states + context))
+
+
+class SpeakerClassifier(nn.Module):
+    def __init__(self, first: nn.Module | None = None, slots: nn.Module | None = None) -> None:
+        super().__init__()
+        self.first = first if first is not None else nn.Linear(192, 192)
+        self.slots = slots if slots is not None else nn.Linear(192, 4)
+        self.dropout = nn.Dropout(0.0)
+
+    def forward(self, values: Tensor) -> Tensor:
+        values = self.dropout(torch.relu(values))
+        return self.slots(self.dropout(torch.relu(self.first(values))))
+
+
+class SharedHead(nn.Module):
+    native_cache: Any
+
+    def __init__(
+        self,
+        transformer: nn.Module,
+        classifier: SpeakerClassifier,
+        config: StreamConfig,
+        *,
+        native_cache: Any = None,
+    ) -> None:
+        super().__init__()
+        self.adapter = nn.Linear(1024, 192)
+        self.transformer = transformer
+        self.classifier = classifier
+        self.config = config
+        # Keep NeMo's memory policy separate from the trainable Torch modules and state dict.
+        object.__setattr__(self, "native_cache", native_cache)
+
+    def initial_state(self, example: Tensor, use_cache: bool) -> StreamState:
+        empty = example.new_zeros((1, 0, 192))
+        native = None
+        if use_cache and self.native_cache is not None:
+            native = self.native_cache.init_streaming_state(batch_size=1, device=example.device)
+            native.spkcache = empty
+            native.fifo = empty
+            native.mean_sil_emb = example.new_zeros((1, 192))
+        return StreamState(empty, empty, native=native)
+
+    def step(
+        self, core: Tensor, right: Tensor, state: StreamState, *, use_cache: bool
+    ) -> tuple[Tensor, StreamState, dict[str, int]]:
+        if core.ndim != 2 or right.ndim != 2 or core.shape[1] != 1024 or right.shape[1] != 1024:
+            raise ContractError("core and right context must be T x 1024")
+        if not 0 < len(core) <= self.config.core or len(right) > self.config.right:
+            raise ContractError("core or right context is outside streaming config")
+
+        projected = self.adapter(torch.cat((core, right), dim=0)).unsqueeze(0)
+        cache = state.cache if use_cache else projected[:, :0]
+        sequence = torch.cat((cache, state.fifo, projected), dim=1)
+        mask = torch.ones(sequence.shape[:2], dtype=torch.bool, device=sequence.device)
+        hidden = self.transformer(encoder_states=sequence, encoder_mask=mask)
+        logits = self.classifier(hidden)
+        if logits.shape != (1, sequence.shape[1], 4):
+            raise ContractError("classifier must output one row of four logits per valid frame")
+
+        start = cache.shape[1] + state.fifo.shape[1]
+        end = start + len(core)
+        with torch.no_grad():
+            popped = 0
+            fifo = torch.cat((state.fifo, projected[:, : len(core)].detach()), dim=1)
+            if fifo.shape[1] > self.config.fifo:
+                popped = min(
+                    fifo.shape[1], max(self.config.update, fifo.shape[1] - self.config.fifo)
+                )
+            if use_cache and state.native is not None:
+                native, _ = self.native_cache.streaming_update(
+                    state.native, projected.detach(), logits.detach().sigmoid(), rc=len(right)
+                )
+                cache, fifo = native.spkcache, native.fifo
+            else:
+                if use_cache and self.config.cache:
+                    # Fixture policy exercises state flow; real runs use the NeMo updater above.
+                    cache = torch.cat((cache, fifo[:, :popped]), dim=1)[:, -self.config.cache :]
+                fifo = fifo[:, popped:]
+                native = None
+            next_state = StreamState(fifo, cache, state.next_frame + len(core), native)
+
+        trace = {
+            "first_frame": state.next_frame,
+            "core": len(core),
+            "right": len(right),
+            "fifo_before": state.fifo.shape[1],
+            "fifo_after": fifo.shape[1],
+            "cache_before": state.cache.shape[1],
+            "cache_after": cache.shape[1],
+            "fifo_popped": popped,
+            "feature_width": projected.shape[-1],
+        }
+        return logits[0, start:end], next_state, trace
+
+    def forward(self, grid: Tensor, *, use_cache: bool = True) -> Tensor:
+        if not len(grid):
+            raise ContractError("empty feature grid")
+        state = self.initial_state(grid, use_cache)
+        outputs = []
+        for offset in range(0, len(grid), self.config.core):
+            end = min(offset + self.config.core, len(grid))
+            logits, state, _ = self.step(
+                grid[offset:end], grid[end : end + self.config.right], state, use_cache=use_cache
+            )
+            outputs.append(logits)
+        return torch.cat(outputs, dim=0)
+
+
+def build_head(config: StreamConfig, *, checkpoint: str | None, device: str) -> SharedHead:
+    if checkpoint is None:
+        return SharedHead(FixtureTransformer(), SpeakerClassifier(), config).to(device)
+
+    from copy import deepcopy
+
+    from nemo.collections.asr.models import SortformerEncLabelModel
+
+    original = SortformerEncLabelModel.restore_from(restore_path=checkpoint, map_location="cpu")
+    if not original.streaming_mode:
+        raise ContractError("shared head requires Streaming Sortformer v2.1")
+    transformer = original.transformer_encoder
+    modules = original.sortformer_modules
+    first = modules.first_hidden_to_hidden
+    slots = modules.single_hidden_to_spks
+    if (
+        len(transformer.layers) != 18
+        or tuple(first.weight.shape) != (192, 192)
+        or tuple(slots.weight.shape) != (4, 192)
+    ):
+        raise ContractError(
+            "checkpoint must contain the 18-layer 192-wide transformer and four-slot head"
+        )
+    classifier = SpeakerClassifier(first, slots)
+    classifier.dropout = deepcopy(modules.dropout)
+    modules.fc_d_model = 192
+    modules.fifo_len, modules.chunk_len = config.fifo, config.core
+    modules.chunk_right_context, modules.spkcache_len = config.right, config.cache
+    modules.spkcache_update_period = config.update
+    modules._check_streaming_parameters()
+    modules.eval().to(device)
+    return SharedHead(transformer, classifier, config, native_cache=modules).to(device)

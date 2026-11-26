@@ -92,3 +92,19 @@ Qwen dan Scicom, serta SHA-256 checkpoint NeMo.
 Rujukan upstream: [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR),
 [Scicom Forced Aligner](https://huggingface.co/Scicom-intl/Where-Words-Begin-and-End-Whisper-Large-V3-Turbo),
 dan [Streaming Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1).
+
+## Grid fitur dan state shared head (A14)
+
+Peta waktu menghitung pusat posisi dari hop 160 sampel dan tiga konvolusi
+(kernel 3, stride 2, padding 1), dengan potongan internal 100 frame mel.
+Tepi tiap potongan dipotong menurut audio valid. Indeks target selalu absolut
+pada grid 1.280 sampel. Bobot irisan adalah jumlah sampel valid, termasuk saat
+dua blok menyumbang ke satu frame target.
+
+Head menerima fitur 1024, memproyeksikan ke 192, lalu menjalankan transformer
+dan classifier empat slot di atas cache, FIFO, inti dan right context.
+Hanya inti dipancarkan dan menjadi kandidat riwayat. State riwayat diputus
+dari gradien. Jalur produksi memuat transformer 18 lapis serta classifier
+dan operasi cache dari checkpoint NeMo target. Jalur fixture memakai head
+kecil dan cache sintetis untuk memeriksa aliran state. H03 harus memeriksa
+paritas token Qwen, bentuk tensor asli, serta perilaku updater NeMo.
