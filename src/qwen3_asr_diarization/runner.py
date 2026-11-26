@@ -352,6 +352,7 @@ def run_episode(
         return perf_counter()
 
     if cuda:
+        torch.cuda.init()
         torch.cuda.reset_peak_memory_stats(runtime.device)
     start = now()
     stage = start
