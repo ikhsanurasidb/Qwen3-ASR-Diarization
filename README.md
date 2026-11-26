@@ -125,6 +125,10 @@ temporary manifest, log, annotation database, and exports. The dashboard
 shows elapsed time and, when available, sampled GPU-wide VRAM from
 `nvidia-smi`. Keep the dashboard server running during the job. If the
 server stops, start a new run from the page.
+Use **Antrekan semua train** to generate any missing train drafts serially
+with the selected aligner. Completed drafts and episodes already in the
+queue are skipped. Pending jobs survive a server restart, and failed or
+interrupted episodes can be submitted again with the same button.
 
 The Teacher Draft page offers **Scicom** and **Qwen3-ForcedAligner-0.6B**.
 Keep the Qwen aligner snapshot at `data/models/qwen-aligner` (revision
@@ -141,6 +145,14 @@ dashboard uses Scicom alignment and shares one GPU worker with Teacher Draft.
 Inference continues through a browser refresh while the server stays up.
 Open **Lihat hasil** for logs, RTF, peak allocated VRAM, and output downloads.
 The full prediction bundle is stored under `runs/inference-*/prediction/`.
+
+Open <http://127.0.0.1:8766/training> to run `train-head` on the same GPU
+worker. Smoke mode uses one completed train teacher draft. Corpus mode
+requires the H02 lock and manifest under `data/locked/`, plus
+`data/train-labels.jsonl` covering all train episodes. Resume adds optimizer
+updates to a copy of a dashboard checkpoint with the original inputs,
+variant, seed, and gradient accumulation. Qwen stays frozen. The page
+reports each saved update and links the resulting checkpoint for download.
 
 ## Full research workflow
 
