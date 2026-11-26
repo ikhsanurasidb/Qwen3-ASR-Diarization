@@ -313,7 +313,7 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
 
     @app.post("/api/training")
     def start_training(
-        mode: Literal["smoke", "corpus", "resume"] = "smoke",
+        mode: Literal["smoke", "corpus", "teacher-corpus", "resume"] = "smoke",
         source: str | None = None,
         variant: Literal["block14", "block24", "weighted"] = "block24",
         updates: int = Query(1, ge=1),

@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import lru_cache
 from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
@@ -19,6 +19,8 @@ from typing import Any
 from uuid import uuid4
 
 from qwen3_asr_diarization.contracts import (
+    EpisodeRecord,
+    IntervalRecord,
     load_intervals,
     load_manifest,
     parse_episode_record,
@@ -390,6 +392,44 @@ class TeacherSmoke:
             run for run in self.history() if run["episode_id"] in available and self.has_draft(run)
         ]
 
+    def teacher_label_corpus(
+        self,
+    ) -> tuple[list[EpisodeRecord], list[IntervalRecord], list[str]]:
+        available = self.episodes()
+        newest_by_episode: dict[str, dict[str, Any]] = {}
+        for run in self.training_drafts():
+            newest_by_episode.setdefault(run["episode_id"], run)
+
+        episodes: list[EpisodeRecord] = []
+        intervals: list[IntervalRecord] = []
+        source_runs: list[str] = []
+        for episode_id in available:
+            run = newest_by_episode.get(episode_id)
+            if run is None:
+                continue
+            draft = self.runs / run["run_id"] / "draft"
+            episode_rows = load_manifest(draft / "manifest.jsonl")
+            if len(episode_rows) != 1 or episode_rows[0].episode_id != episode_id:
+                raise ValueError(f"Manifest teacher tidak cocok dengan {episode_id}.")
+            episode = episode_rows[0]
+            current = available[episode_id]["record"]
+            if (
+                episode.split != "train"
+                or episode.audio_sha256 != current["audio_sha256"]
+                or episode.audio_path != current["audio_path"]
+            ):
+                raise ValueError(f"Audio atau split teacher sudah berubah untuk {episode_id}.")
+            labels_path = draft / (
+                "labels.jsonl" if (draft / "labels.jsonl").is_file() else "transcript.jsonl"
+            )
+            episode_intervals = load_intervals(labels_path, [episode])
+            if not episode_intervals:
+                raise ValueError(f"Label diarization kosong untuk {episode_id}.")
+            episodes.append(episode)
+            intervals.extend(episode_intervals)
+            source_runs.append(run["run_id"])
+        return episodes, intervals, source_runs
+
     def corpus_training(self) -> tuple[int, list[str]]:
         manifest = self.data / "locked" / "manifest.jsonl"
         lock = self.data / "locked" / "split-lock.json"
@@ -438,6 +478,12 @@ class TeacherSmoke:
                 manifest = self.data / "locked" / "manifest.jsonl"
                 labels = self.data / "train-labels.jsonl"
                 title, episode = "Korpus train terkunci", "CORPUS"
+            elif mode == "teacher-corpus":
+                episodes, intervals, source_runs = self.teacher_label_corpus()
+                if not episodes:
+                    raise ValueError("Belum ada draf teacher train yang selesai dan berlabel.")
+                title = f"Draf teacher train · {len(episodes)} episode"
+                episode = "TEACHER-CORPUS"
             else:
                 if not source or not source.startswith("training-"):
                     raise ValueError("Pilih run training yang punya checkpoint.")
@@ -454,8 +500,24 @@ class TeacherSmoke:
                 )
             destination = self.runs / f"training-{episode}-{uuid4().hex[:12]}"
             destination.mkdir(parents=True, exist_ok=False)
-            shutil.copyfile(manifest, destination / "manifest.jsonl")
-            shutil.copyfile(labels, destination / "labels.jsonl")
+            if mode == "teacher-corpus":
+                (destination / "manifest.jsonl").write_text(
+                    "".join(
+                        json.dumps(asdict(record), ensure_ascii=False, allow_nan=False) + "\n"
+                        for record in episodes
+                    ),
+                    encoding="utf-8",
+                )
+                (destination / "labels.jsonl").write_text(
+                    "".join(
+                        json.dumps(asdict(record), ensure_ascii=False, allow_nan=False) + "\n"
+                        for record in intervals
+                    ),
+                    encoding="utf-8",
+                )
+            else:
+                shutil.copyfile(manifest, destination / "manifest.jsonl")
+                shutil.copyfile(labels, destination / "labels.jsonl")
             if parent:
                 shutil.copyfile(self.runs / parent["run_id"] / "head.pt", destination / "head.pt")
             return self.launch(
@@ -466,6 +528,8 @@ class TeacherSmoke:
                     "title": title,
                     "mode": mode,
                     "source": source,
+                    "source_runs": source_runs if mode == "teacher-corpus" else None,
+                    "episode_count": len(episodes) if mode == "teacher-corpus" else None,
                     "variant": variant,
                     "updates": updates,
                     "accumulation": accumulation,

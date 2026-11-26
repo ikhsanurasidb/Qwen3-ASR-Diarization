@@ -50,6 +50,7 @@
       <label>Mode<select id="mode">
         <option value="smoke">Smoke test · satu draf teacher</option>
         <option value="corpus">Korpus train · split terkunci</option>
+        <option value="teacher-corpus">Draf teacher selesai · train-only</option>
         <option value="resume">Lanjutkan checkpoint</option>
       </select></label>
       <label>Jumlah update<input id="updates" type="number" min="1" step="1" value="1" required></label>
@@ -80,7 +81,7 @@
 </main>
 <script>
   const $ = id => document.getElementById(id);
-  const modes = {smoke: "Smoke test", corpus: "Korpus", resume: "Resume"};
+  const modes = {smoke: "Smoke test", corpus: "Korpus", "teacher-corpus": "Teacher train-only", resume: "Resume"};
   const statuses = {training: "Berjalan", complete: "Selesai", failed: "Gagal", interrupted: "Terhenti"};
   let state, selectedRun;
   let formKey = "", historyKey = "", pending = false;
@@ -102,7 +103,7 @@
     }));
     const mode = $("mode").value;
     const resume = mode === "resume";
-    const sources = resume ? runs.filter(run => run.checkpoint_ready).map(run =>
+    const sources = mode === "teacher-corpus" ? [] : resume ? runs.filter(run => run.checkpoint_ready).map(run =>
       [run.run_id, run.episode_id + " · " + run.variant + " · " + run.run_id])
       : drafts.map(draft => [draft.run_id, draft.episode_id + " · " + draft.title + " · " + (draft.aligner ?? "scicom") + " · " + draft.run_id]);
     if (!resume) {
@@ -123,15 +124,18 @@
       $("source").value = sources.some(([id]) => id === value) ? value : "";
     }
     $("source-label").textContent = resume ? "Run dengan checkpoint" : "Draf teacher";
-    $("source-field").hidden = mode === "corpus";
+    $("source-field").hidden = mode === "corpus" || mode === "teacher-corpus";
     for (const id of ["variant", "accumulation", "seed"]) {
       $(id + "-field").hidden = resume;
       $(id).disabled = resume;
     }
     $("start").disabled = pending || gpu_busy || !!missing_models.length ||
-      (mode === "corpus" ? !!corpus_problems.length : !$("source").value);
+      (mode === "corpus" ? !!corpus_problems.length
+        : mode === "teacher-corpus" ? labeled === 0 : !$("source").value);
     $("hint").textContent = [
       mode === "smoke" ? "Menggunakan label diarization otomatis dari draf teacher." : "",
+      mode === "teacher-corpus" ? labeled + " draf teacher train akan digabung ke input run lokal. Mode ini tidak memerlukan data/locked atau train-labels.jsonl; label tetap pseudo-label otomatis. Karena hanya memakai train, loss tidak mengukur performa generalisasi." : "",
+      mode === "corpus" && corpus_problems.length ? "Mode ini menunggu berkas H02: manifest, label train, dan split lock." : "",
       resume ? "Jumlah update dihitung sebagai tambahan. Varian, seed, dan akumulasi mengikuti run asal." : "",
       gpu_busy ? "Worker GPU sedang berjalan. Halaman bisa dimuat ulang." : ""
     ].filter(Boolean).join(" ");
