@@ -133,6 +133,15 @@ experimental because the aligner's published language list excludes
 Indonesian. Each run records the selected backend in its metadata. For
 CLI runs, select Qwen3 with `--aligner qwen3 --qwen-aligner data/models/qwen-aligner --qwen-aligner-revision c7cbfc2048c462b0d63a45797104fc9db3ad62b7`.
 
+Open <http://127.0.0.1:8766/inference> to run `infer-episode` on one ingested
+train episode. Choose the modular Sortformer baseline, a shared head before
+training, or a shared head from a local `.pt` checkpoint under `runs/`.
+Shared modes expose the diarization threshold and FIFO-only ablation. The
+dashboard uses Scicom alignment and shares one GPU worker with Teacher Draft.
+Inference continues through a browser refresh while the server stays up.
+Open **Lihat hasil** for logs, RTF, peak allocated VRAM, and output downloads.
+The full prediction bundle is stored under `runs/inference-*/prediction/`.
+
 ## Full research workflow
 
 See [Linux setup](docs/SETUP_LINUX.md) and
