@@ -14,7 +14,7 @@ import time
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, current_thread
 from typing import Any
 from uuid import uuid4
 
@@ -158,7 +158,9 @@ class TeacherSmoke:
         for path in self.runs.glob(f"{prefix}-*/status.json"):
             if RUN_ID.fullmatch(path.parent.name):
                 states.append(self.state(path.parent.name))
-        return sorted(states, key=lambda item: item["started_at"], reverse=True)
+        return sorted(
+            states, key=lambda item: item["started_at"] or item.get("queued_at", 0), reverse=True
+        )
 
     def start(self, episode: str, aligner: str = "scicom") -> dict[str, Any]:
         if aligner not in {"scicom", "qwen3"}:
@@ -236,15 +238,101 @@ class TeacherSmoke:
             "error": None,
         }
         self.save(path, state)
-        self.worker = Thread(target=self.run, args=(path, state), name="episode-gpu-run")
-        self.worker.start()
+        self.start_worker((path, state))
         return dict(state)
+
+    def start_worker(self, initial: tuple[Path, dict[str, Any]] | None = None) -> None:
+        self.worker = Thread(
+            target=self.drain_teacher_queue, args=(initial,), name="episode-gpu-run"
+        )
+        self.worker.start()
 
     def has_draft(self, run: dict[str, Any]) -> bool:
         path = self.runs / run["run_id"] / "draft"
         return run["status"] == "complete" and all(
             (path / name).is_file() for name in ("manifest.jsonl", "transcript.jsonl")
         )
+
+    def teacher_queue_summary(
+        self, episodes: list[dict[str, Any]], runs: list[dict[str, Any]]
+    ) -> dict[str, int]:
+        ids = {episode["id"] for episode in episodes}
+        done = {run["episode_id"] for run in runs if self.has_draft(run)} & ids
+        queued = {run["episode_id"] for run in runs if run["status"] == "queued"} & ids
+        active = {run["episode_id"] for run in runs if run["status"] in ACTIVE_STATUSES} & ids
+        remaining = ids - done - queued - active
+        retry = {
+            run["episode_id"] for run in runs if run["status"] in {"failed", "interrupted"}
+        } & remaining
+        return {
+            "total": len(ids),
+            "complete": len(done),
+            "queued": len(queued),
+            "running": len(active),
+            "remaining": len(remaining),
+            "retry": len(retry),
+        }
+
+    def enqueue_training_drafts(self, aligner: str) -> dict[str, int]:
+        with self.lock:
+            if self.stop.is_set():
+                raise ValueError("Worker GPU sedang dihentikan.")
+            if self.missing_models(aligner):
+                raise ValueError("Snapshot model lokal belum lengkap.")
+            episodes = self.episodes()
+            existing = {
+                run["episode_id"]
+                for run in self.history()
+                if run["status"] in {"queued", "teacher", "importing"} or self.has_draft(run)
+            }
+            queued = 0
+            try:
+                for episode, item in episodes.items():
+                    if episode in existing:
+                        continue
+                    path = self.prepare_episode_run("teacher-smoke", episode, item["record"])
+                    self.save(
+                        path,
+                        {
+                            "run_id": path.name,
+                            "episode_id": episode,
+                            "title": item["title"],
+                            "aligner": aligner,
+                            "status": "queued",
+                            "queued_at": time.time(),
+                            "started_at": None,
+                            "ended_at": None,
+                            "sampled_peak_mib": None,
+                            "error": None,
+                        },
+                    )
+                    queued += 1
+            finally:
+                if queued and self.worker is None:
+                    self.start_worker()
+            return {"queued": queued, "skipped": len(episodes) - queued}
+
+    def drain_teacher_queue(self, initial: tuple[Path, dict[str, Any]] | None) -> None:
+        try:
+            if initial is not None:
+                self.run(*initial)
+            while True:
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    queued = [run for run in self.history() if run["status"] == "queued"]
+                    if not queued:
+                        self.worker = None
+                        return
+                    state = min(queued, key=lambda run: (run["queued_at"], run["episode_id"]))
+                    path = self.runs / state["run_id"]
+                    state.update(status="teacher", started_at=time.time())
+                    self.save(path, state)
+                self.run(path, state)
+        finally:
+            with self.lock:
+                if self.worker is current_thread():
+                    self.worker = None
 
     def training_drafts(self) -> list[dict[str, Any]]:
         available = self.episodes()
@@ -354,6 +442,8 @@ class TeacherSmoke:
                     error="Server berhenti saat run aktif.",
                 )
                 self.save(self.runs / state["run_id"], state)
+        if any(run["status"] == "queued" for run in self.history()):
+            self.start_worker()
 
     def shutdown(self) -> None:
         with self.lock:
@@ -509,6 +599,17 @@ class TeacherSmoke:
         episode = state["episode_id"]
         draft = path / "draft"
         aligner = state["aligner"]
+        if state.get("queued_at") is not None:
+            latest = self.episodes().get(episode)
+            manifest = load_manifest(path / "manifest.jsonl")
+            if (
+                latest is None
+                or not manifest
+                or manifest[0].audio_sha256 != latest["record"]["audio_sha256"]
+            ):
+                raise ValueError("Episode tidak lagi cocok dengan inventaris train.")
+            if self.missing_models(aligner):
+                raise ValueError("Snapshot model lokal belum lengkap.")
         if aligner == "qwen3":
             alignment_args = [
                 "--qwen-aligner",

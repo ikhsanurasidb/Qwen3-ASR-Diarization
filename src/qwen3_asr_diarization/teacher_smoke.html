@@ -41,7 +41,7 @@
 <header><div class="wrap bar"><h1>Teacher Draft</h1><nav class="bar"><a href="/">Ingest YouTube</a><a href="/inference">Inference</a><a href="/training">Training</a></nav></div></header>
 <main class="wrap">
   <section aria-labelledby="run-title">
-    <h2 id="run-title">Uji satu episode train</h2>
+    <h2 id="run-title">Buat draf episode train</h2>
     <p class="muted">Qwen ASR dan Sortformer lokal · CUDA 0 · BF16</p>
     <p class="muted">Manifest dan slot pembicara sementara. Cocokkan slot dengan suara di editor.</p>
     <form id="form">
@@ -55,12 +55,14 @@
         </select>
       </label>
       <button class="primary" id="start" disabled>Buat draf</button>
+      <button type="button" id="enqueue" disabled>Antrekan semua train</button>
     </form>
     <p id="prerequisites" class="muted"></p>
     <p id="message" role="status"></p>
   </section>
   <section aria-labelledby="history-title">
-    <h2 id="history-title">Riwayat run</h2>
+    <h2 id="history-title">Antrean dan riwayat</h2>
+    <p id="queue-summary" class="muted"></p>
     <div class="scroll"><table>
       <thead><tr><th>Episode</th><th>Aligner</th><th>Status</th><th>Waktu proses</th><th>Peak VRAM (sampel GPU)</th><th>Aksi</th></tr></thead>
       <tbody id="runs"><tr><td colspan="6">Belum ada run.</td></tr></tbody>
@@ -80,7 +82,7 @@
 </main>
 <script>
   const $ = id => document.getElementById(id);
-  const labels = {teacher: "Teacher berjalan", importing: "Impor ke editor", complete: "Selesai",
+  const labels = {queued: "Menunggu", teacher: "Teacher berjalan", importing: "Impor ke editor", complete: "Selesai",
     failed: "Gagal", interrupted: "Terhenti"};
   const alignerLabel = name => name === "qwen3" ? "Qwen3 (eksperimental)" : "Scicom";
   let state;
@@ -95,7 +97,7 @@
   }
 
   function render() {
-    const {episodes, runs, aligner_missing_models, editor_ready} = state;
+    const {episodes, runs, queue, aligner_missing_models, editor_ready} = state;
     const aligner = $("aligner").value;
     const missing_models = aligner_missing_models[aligner];
     const before = $("episode").value;
@@ -109,13 +111,21 @@
     }
     const active = runs.some(run => ["teacher", "importing"].includes(run.status));
     $("start").disabled = pending || state.gpu_busy || !$("episode").value || !!missing_models.length;
+    $("enqueue").disabled = pending || !queue.remaining || !!missing_models.length;
+    $("queue-summary").textContent = [
+      queue.complete + "/" + queue.total + " episode punya draf",
+      queue.queued + " menunggu",
+      queue.running + " berjalan",
+      queue.remaining + " belum diantrekan",
+      queue.retry ? queue.retry + " bisa dicoba ulang" : ""
+    ].filter(Boolean).join(" · ");
     $("prerequisites").textContent = [
       missing_models.length ? "Model belum ditemukan: " + missing_models.join(", ") : "",
       aligner === "qwen3" ? "Bahasa Indonesia di luar daftar dukungan resmi Qwen3-ForcedAligner." : "",
       !episodes.length ? "Belum ada episode train yang siap." : "",
       !editor_ready ? "Build editor dengan npm.cmd --prefix annotation-web run build." : "",
-      active ? "Biarkan server tetap berjalan. Halaman bisa dimuat ulang." : "",
-      state.gpu_busy && !active ? "GPU sedang menjalankan Inference atau Training." : ""
+      active || queue.queued ? "Worker memproses satu episode sekaligus. Halaman bisa dimuat ulang." : "",
+      state.gpu_busy && !active && !queue.queued ? "GPU sedang menjalankan Inference atau Training." : ""
     ].filter(Boolean).join(" ");
     const keyRuns = JSON.stringify([runs, editor_ready]);
     if (keyRuns !== historyKey && runs.length) {
@@ -147,7 +157,7 @@
     }
     for (const cell of document.querySelectorAll("[data-elapsed]")) {
       const run = runs.find(item => item.run_id === cell.dataset.elapsed);
-      cell.textContent = clock((run.ended_at ?? Date.now() / 1000) - run.started_at);
+      cell.textContent = run.started_at == null ? "—" : clock((run.ended_at ?? Date.now() / 1000) - run.started_at);
     }
   }
 
@@ -191,13 +201,35 @@
     const response = await fetch("/api/teacher", {cache: "no-store"});
     if (!response.ok) throw new Error("Status teacher tidak tersedia.");
     state = await response.json();
-    selectedRun ||= state.runs[0]?.run_id;
+    selectedRun ||= state.runs.find(run => ["teacher", "importing"].includes(run.status))?.run_id
+      ?? state.runs[0]?.run_id;
     render();
     await refreshLog();
   }
 
   $("episode").onchange = render;
   $("aligner").onchange = render;
+  $("enqueue").onclick = async () => {
+    const aligner = $("aligner").value;
+    if (!confirm("Antrekan " + state.queue.remaining + " episode train dengan " + alignerLabel(aligner) + "?")) return;
+    pending = true;
+    render();
+    try {
+      const query = new URLSearchParams({aligner});
+      const response = await fetch("/api/teacher/queue?" + query, {
+        method: "POST", headers: {"X-Ingest-UI": "1"}
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail);
+      $("message").textContent = data.queued + " episode masuk antrean · " + data.skipped + " dilewati.";
+      await refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      pending = false;
+      render();
+    }
+  };
   $("form").onsubmit = async event => {
     event.preventDefault();
     pending = true;

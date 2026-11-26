@@ -147,9 +147,12 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
 
     @app.get("/api/teacher")
     def teacher_status() -> dict[str, Any]:
+        episodes = available_episodes()
+        runs = teacher.history()
         return {
-            "episodes": available_episodes(),
-            "runs": teacher.history(),
+            "episodes": episodes,
+            "runs": runs,
+            "queue": teacher.teacher_queue_summary(episodes, runs),
             "gpu_busy": gpu_busy(),
             "missing_models": teacher.missing_models(),
             "aligner_missing_models": {
@@ -168,6 +171,18 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
             raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
         try:
             return teacher.start(episode_id, aligner)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/teacher/queue")
+    def queue_teacher(
+        aligner: Literal["scicom", "qwen3"] = "scicom",
+        x_ingest_ui: str | None = Header(None),
+    ) -> dict[str, int]:
+        if x_ingest_ui != "1":
+            raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
+        try:
+            return teacher.enqueue_training_drafts(aligner)
         except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
