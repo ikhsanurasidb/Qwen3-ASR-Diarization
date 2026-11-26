@@ -27,7 +27,7 @@ qwen-diar = "qwen3_asr_diarization.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-qwen3_asr_diarization = ["youtube_ingest.html", "teacher_smoke.html"]
+qwen3_asr_diarization = ["youtube_ingest.html", "teacher_smoke.html", "inference_web.html"]
 
 [tool.ruff]
 line-length = 100

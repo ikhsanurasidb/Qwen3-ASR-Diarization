@@ -38,7 +38,7 @@
   #stages dd { margin: .15rem 0 0; font-weight: 600 }
   pre { max-height: 25rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
 </style>
-<header><div class="wrap bar"><h1>Teacher Draft</h1><nav><a href="/">Ingest YouTube</a></nav></div></header>
+<header><div class="wrap bar"><h1>Teacher Draft</h1><nav class="bar"><a href="/">Ingest YouTube</a><a href="/inference">Inference</a></nav></div></header>
 <main class="wrap">
   <section aria-labelledby="run-title">
     <h2 id="run-title">Uji satu episode train</h2>
@@ -108,13 +108,14 @@
       else if (episodes.some(item => item.id === "EP148")) $("episode").value = "EP148";
     }
     const active = runs.some(run => ["teacher", "importing"].includes(run.status));
-    $("start").disabled = pending || active || !$("episode").value || !!missing_models.length;
+    $("start").disabled = pending || state.gpu_busy || !$("episode").value || !!missing_models.length;
     $("prerequisites").textContent = [
       missing_models.length ? "Model belum ditemukan: " + missing_models.join(", ") : "",
       aligner === "qwen3" ? "Bahasa Indonesia di luar daftar dukungan resmi Qwen3-ForcedAligner." : "",
       !episodes.length ? "Belum ada episode train yang siap." : "",
       !editor_ready ? "Build editor dengan npm.cmd --prefix annotation-web run build." : "",
-      active ? "Biarkan server tetap berjalan. Halaman bisa dimuat ulang." : ""
+      active ? "Biarkan server tetap berjalan. Halaman bisa dimuat ulang." : "",
+      state.gpu_busy && !active ? "GPU sedang menjalankan Inference." : ""
     ].filter(Boolean).join(" ");
     const keyRuns = JSON.stringify([runs, editor_ready]);
     if (keyRuns !== historyKey && runs.length) {

@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inference</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color: #18283d; background: #edf2f7 }
+  * { box-sizing: border-box }
+  body { margin: 0 }
+  header { background: #12263e; color: white; border-bottom: 3px solid #467ae8 }
+  header a { color: #caddff }
+  .wrap { max-width: 1250px; margin: auto; padding: 1.2rem clamp(1rem, 4vw, 2.5rem) }
+  .bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem }
+  main { display: grid; gap: 1rem }
+  h1, h2 { margin: 0 }
+  h1 { font-size: clamp(1.5rem, 4vw, 2rem) }
+  h2 { font-size: 1.1rem }
+  p { margin: .5rem 0 }
+  section { min-width: 0; background: white; border: 1px solid #d5e0ec; border-radius: .65rem; padding: 1rem }
+  form { display: grid; gap: .75rem; margin-top: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); align-items: end }
+  label { display: grid; gap: .25rem; min-width: 0 }
+  label:first-child { grid-column: 1 / -1 }
+  label[hidden], section[hidden] { display: none }
+  .check { display: flex; gap: .5rem; align-items: center; min-height: 36px }
+  select, input[type=number], button { font: inherit; min-height: 36px; width: 100%; min-width: 0; border: 1px solid #b9cbe0; border-radius: .4rem; padding: .3rem .6rem; color: #213650; background: white }
+  select { text-overflow: ellipsis }
+  button { width: auto; cursor: pointer; white-space: nowrap }
+  button:disabled { opacity: .5; cursor: default }
+  button.primary { background: #245cc9; color: white; border-color: #245cc9 }
+  :focus-visible { outline: 2px solid #245cc9; outline-offset: 2px }
+  .muted { color: #52657e }
+  .scroll { overflow-x: auto }
+  table { width: 100%; border-collapse: collapse; margin-top: .5rem }
+  th, td { padding: .6rem .5rem; border-bottom: 1px solid #d5e0ec; text-align: left }
+  th { color: #415874; font-size: .86rem; white-space: nowrap }
+  #files { display: flex; flex-wrap: wrap; gap: .4rem 1rem }
+  #files a { color: #174eac; word-break: break-word }
+  pre { max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
+</style>
+<header><div class="wrap bar"><h1>Inference</h1><nav class="bar"><a href="/">Ingest YouTube</a><a href="/teacher">Teacher Draft</a></nav></div></header>
+<main class="wrap">
+  <section aria-labelledby="config-title">
+    <h2 id="config-title">Jalankan inference</h2>
+    <p class="muted">Episode train lokal · Scicom alignment · CUDA 0 · BF16</p>
+    <form id="config">
+      <label>Episode
+        <select id="episode" required><option value="">Memuat…</option></select>
+      </label>
+      <label>Mode
+        <select id="mode">
+          <option value="untrained">Shared tanpa training</option>
+          <option value="checkpoint">Shared dengan checkpoint</option>
+          <option value="modular">Modular · Sortformer</option>
+        </select>
+      </label>
+      <label id="variant-field">Varian head
+        <select id="variant">
+          <option value="block14">block14</option>
+          <option value="block24" selected>block24</option>
+          <option value="weighted">weighted</option>
+        </select>
+      </label>
+      <label id="checkpoint-field" hidden>Checkpoint dari runs/
+        <select id="checkpoint"><option value="">Pilih checkpoint</option></select>
+      </label>
+      <label id="threshold-field">Threshold diarization
+        <input id="threshold" type="number" min="0" max="1" step="any" value="0.5" required>
+      </label>
+      <label id="fifo-field" class="check"><input id="fifo" type="checkbox"> FIFO saja</label>
+      <div><button id="start" class="primary" disabled>Jalankan</button></div>
+    </form>
+    <p id="hint" class="muted"></p>
+    <p id="message" role="status"></p>
+  </section>
+  <section aria-labelledby="history-title">
+    <h2 id="history-title">Riwayat inference</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Episode</th><th>Mode</th><th>Status</th><th>Waktu proses</th><th>Aksi</th></tr></thead>
+      <tbody id="runs"><tr><td colspan="5">Belum ada run.</td></tr></tbody>
+    </table></div>
+  </section>
+  <section id="details" hidden aria-labelledby="detail-title">
+    <h2 id="detail-title">Hasil dan log</h2>
+    <p id="summary" class="muted"></p>
+    <p id="metrics"></p>
+    <div id="files"></div>
+    <pre id="log" tabindex="0"></pre>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const modes = {untrained: "Shared tanpa training", checkpoint: "Shared dengan checkpoint", modular: "Modular"};
+  const statuses = {inference: "Berjalan", complete: "Selesai", failed: "Gagal", interrupted: "Terhenti"};
+  let state, selectedRun;
+  let pending = false;
+  let optionsKey = "";
+  let historyKey = "";
+
+  function duration(seconds) {
+    const value = Math.max(0, Math.floor(seconds));
+    return value >= 60 ? Math.floor(value / 60) + " m " + value % 60 + " d" : value + " d";
+  }
+
+  function populate(id, label, options, fallback = "") {
+    const select = $(id);
+    const value = select.value;
+    select.replaceChildren(new Option(label, ""), ...options.map(([key, text]) => new Option(text, key)));
+    select.value = options.some(([key]) => key === value) ? value
+      : options.some(([key]) => key === fallback) ? fallback : "";
+  }
+
+  function renderForm() {
+    if (!state) return;
+    const {episodes, checkpoints, gpu_busy, missing_models} = state;
+    const key = JSON.stringify([episodes, checkpoints]);
+    if (key !== optionsKey) {
+      optionsKey = key;
+      populate("episode", "Pilih episode train", episodes.map(ep => [
+        ep.id, ep.id + " · " + ep.title + " · " + duration(ep.duration_s)
+      ]), "EP148");
+      populate("checkpoint", "Pilih checkpoint", checkpoints.map(path => [path, path]));
+    }
+    const mode = $("mode").value;
+    $("variant-field").hidden = mode !== "untrained";
+    $("checkpoint-field").hidden = mode !== "checkpoint";
+    $("fifo-field").hidden = mode === "modular";
+    $("threshold-field").hidden = mode === "modular";
+    $("threshold").disabled = mode === "modular";
+    $("start").disabled = pending || gpu_busy || !!missing_models.length || !$("episode").value
+      || (mode === "checkpoint" && !$("checkpoint").value);
+    $("hint").textContent = [
+      mode === "untrained" ? "Adapter belum terlatih. Gunakan untuk menguji alur inferensi." : "",
+      mode === "checkpoint" && !checkpoints.length ? "Belum ada checkpoint .pt di runs/." : "",
+      !episodes.length ? "Belum ada episode train dengan WAV dan receipt." : "",
+      missing_models.length ? "Model lokal belum ditemukan: " + missing_models.join(", ") : "",
+      gpu_busy ? "GPU sedang menjalankan Teacher Draft atau Inference. Halaman bisa dimuat ulang." : ""
+    ].filter(Boolean).join(" ");
+  }
+
+  function renderHistory() {
+    const key = JSON.stringify(state.runs);
+    if (key !== historyKey && state.runs.length) {
+      historyKey = key;
+      $("runs").replaceChildren(...state.runs.map(run => {
+        const tr = document.createElement("tr");
+        tr.insertCell().textContent = run.episode_id + " · " + run.title;
+        const cache = run.mode === "modular" ? "" : run.fifo_only ? " · FIFO saja" : " · FIFO + speaker cache";
+        tr.insertCell().textContent = modes[run.mode] + (run.variant ? " · " + run.variant : "") + cache;
+        tr.insertCell().textContent = statuses[run.status];
+        tr.insertCell().dataset.elapsed = run.run_id;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "Lihat hasil";
+        button.onclick = () => { selectedRun = run.run_id; void refreshDetail().catch(showError); };
+        tr.insertCell().append(button);
+        return tr;
+      }));
+    }
+    for (const cell of document.querySelectorAll("[data-elapsed]")) {
+      const run = state.runs.find(item => item.run_id === cell.dataset.elapsed);
+      cell.textContent = duration((run.ended_at ?? Date.now() / 1000) - run.started_at);
+    }
+  }
+
+  function showError(error) { $("message").textContent = error.message; }
+
+  async function refreshDetail() {
+    if (!selectedRun) return;
+    const runId = selectedRun;
+    const path = "/api/inference/" + encodeURIComponent(runId);
+    const response = await fetch(path, {cache: "no-store"});
+    if (!response.ok) throw new Error("Detail run belum tersedia.");
+    const {run, log, timing, memory, files = []} = await response.json();
+    if (selectedRun !== runId) return;
+    $("details").hidden = false;
+    $("summary").textContent = run.run_id + (run.checkpoint ? " · " + run.checkpoint : "")
+      + (run.mode !== "modular" ? " · threshold " + run.threshold : "") + (run.error ? " · " + run.error : "");
+    $("metrics").textContent = [
+      timing ? "Audio " + duration(timing.audio_seconds) + " · RTF " + timing.rtf.toFixed(3) : "",
+      memory?.peak_vram_bytes != null ? "Peak VRAM " + (memory.peak_vram_bytes / 1073741824).toFixed(2) + " GiB" : ""
+    ].filter(Boolean).join(" · ");
+    $("files").replaceChildren(...files.map(name => {
+      const link = document.createElement("a");
+      link.href = path + "/files/" + encodeURIComponent(name);
+      link.textContent = name;
+      return link;
+    }));
+    const view = $("log");
+    const follow = view.scrollHeight - view.scrollTop - view.clientHeight < 25;
+    view.textContent = log || "Menunggu output proses…";
+    if (follow) view.scrollTop = view.scrollHeight;
+  }
+
+  async function refresh() {
+    const response = await fetch("/api/inference", {cache: "no-store"});
+    if (!response.ok) throw new Error("Status inference tidak tersedia.");
+    state = await response.json();
+    selectedRun ||= state.runs[0]?.run_id;
+    renderForm();
+    renderHistory();
+    await refreshDetail();
+  }
+
+  $("config").onchange = renderForm;
+  $("config").onsubmit = async event => {
+    event.preventDefault();
+    const mode = $("mode").value;
+    const query = new URLSearchParams({episode_id: $("episode").value, mode});
+    if (mode !== "modular") {
+      query.set("threshold", $("threshold").value);
+      query.set("fifo_only", String($("fifo").checked));
+    }
+    if (mode === "untrained") query.set("variant", $("variant").value);
+    if (mode === "checkpoint") query.set("checkpoint", $("checkpoint").value);
+    pending = true;
+    renderForm();
+    try {
+      const response = await fetch("/api/inference?" + query, {
+        method: "POST", headers: {"X-Ingest-UI": "1"}
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail);
+      selectedRun = result.run_id;
+      $("message").textContent = "Inference dimulai.";
+      await refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      pending = false;
+      renderForm();
+    }
+  };
+
+  async function poll() {
+    try { await refresh(); } catch (error) { showError(error); }
+    setTimeout(poll, 2500);
+  }
+  poll();
+</script>
+</html>

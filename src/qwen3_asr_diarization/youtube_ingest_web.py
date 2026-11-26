@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import shutil
 import sqlite3
 from contextlib import asynccontextmanager, closing
@@ -15,7 +16,7 @@ from threading import Thread
 from typing import Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import PlainTextResponse
@@ -24,6 +25,27 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from qwen3_asr_diarization.annotation_web import create_app as create_editor
 from qwen3_asr_diarization.teacher_smoke import TeacherSmoke
 from qwen3_asr_diarization.youtube_ingest import IngestQueue, inspect_inventory
+
+PREDICTION_FILES = (
+    "asr_raw.json",
+    "diar.rttm",
+    "words_aligned.jsonl",
+    "words_attributed.jsonl",
+    "transcript.seglst.json",
+    "activity.npz",
+    "state_trace.json",
+    "timing.json",
+    "memory.json",
+    "run_metadata.json",
+)
+
+
+def tail_log(log: Path) -> str:
+    if not log.is_file():
+        return ""
+    with log.open("rb") as stream:
+        stream.seek(max(0, log.stat().st_size - 12000))
+        return stream.read(12000).decode("utf-8", errors="replace").replace("\r", "\n")
 
 
 def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
@@ -55,6 +77,15 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    def gpu_busy() -> bool:
+        return teacher.worker is not None and teacher.worker.is_alive()
+
+    def available_episodes() -> list[dict[str, Any]]:
+        return [
+            {"id": episode, "title": item["title"], "duration_s": item["record"]["duration_s"]}
+            for episode, item in teacher.episodes().items()
+        ]
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
@@ -116,11 +147,9 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     @app.get("/api/teacher")
     def teacher_status() -> dict[str, Any]:
         return {
-            "episodes": [
-                {"id": episode, "title": item["title"], "duration_s": item["record"]["duration_s"]}
-                for episode, item in teacher.episodes().items()
-            ],
+            "episodes": available_episodes(),
             "runs": teacher.history(),
+            "gpu_busy": gpu_busy(),
             "missing_models": teacher.missing_models(),
             "aligner_missing_models": {
                 name: teacher.missing_models(name) for name in ("scicom", "qwen3")
@@ -144,18 +173,90 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     @app.get("/api/teacher/{run_id}/log", response_class=PlainTextResponse)
     def teacher_log(run_id: str) -> str:
         try:
+            if not run_id.startswith("teacher-smoke-"):
+                raise FileNotFoundError(run_id)
             teacher.state(run_id)
         except FileNotFoundError as exc:
             raise HTTPException(404, "Run tidak ditemukan.") from exc
-        log = teacher.runs / run_id / "teacher.log"
-        if not log.is_file():
-            return ""
-        with log.open("rb") as stream:
-            stream.seek(max(0, log.stat().st_size - 12000))
-            return stream.read(12000).decode("utf-8", errors="replace").replace("\r", "\n")
+        return tail_log(teacher.runs / run_id / "teacher.log")
+
+    @app.get("/inference", response_class=HTMLResponse)
+    def inference_page() -> str:
+        return (
+            files("qwen3_asr_diarization")
+            .joinpath("inference_web.html")
+            .read_text(encoding="utf-8")
+        )
+
+    @app.get("/api/inference")
+    def inference_status() -> dict[str, Any]:
+        return {
+            "episodes": available_episodes(),
+            "checkpoints": list(teacher.checkpoints()),
+            "runs": teacher.history("inference"),
+            "gpu_busy": gpu_busy(),
+            "missing_models": teacher.missing_models(),
+        }
+
+    @app.post("/api/inference")
+    def start_inference(
+        episode_id: str,
+        mode: Literal["modular", "untrained", "checkpoint"] = "untrained",
+        variant: Literal["block14", "block24", "weighted"] = "block24",
+        checkpoint: str | None = None,
+        fifo_only: bool = False,
+        threshold: float = 0.5,
+        x_ingest_ui: str | None = Header(None),
+    ) -> dict[str, Any]:
+        if x_ingest_ui != "1":
+            raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
+        try:
+            return teacher.start_inference(
+                episode_id, mode, variant, checkpoint, fifo_only, threshold
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    def inference_run(run_id: str) -> dict[str, Any]:
+        try:
+            if not run_id.startswith("inference-"):
+                raise FileNotFoundError(run_id)
+            return teacher.state(run_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Run inference tidak ditemukan.") from exc
+
+    @app.get("/api/inference/{run_id}")
+    def inference_detail(run_id: str) -> dict[str, Any]:
+        state = inference_run(run_id)
+        root = teacher.runs / run_id
+        result: dict[str, Any] = {"run": state, "log": tail_log(root / "inference.log")}
+        if state["status"] == "complete":
+            bundle = root / "prediction"
+            result["files"] = [name for name in PREDICTION_FILES if (bundle / name).is_file()]
+            for name in ("timing", "memory"):
+                path = bundle / f"{name}.json"
+                if path.is_file():
+                    result[name] = json.loads(path.read_text(encoding="utf-8"))
+        return result
+
+    @app.get("/api/inference/{run_id}/files/{filename}")
+    def inference_file(run_id: str, filename: str) -> FileResponse:
+        state = inference_run(run_id)
+        bundle = teacher.runs / run_id / "prediction"
+        path = (bundle / filename).resolve()
+        if (
+            state["status"] != "complete"
+            or filename not in PREDICTION_FILES
+            or not path.is_relative_to(bundle)
+            or not path.is_file()
+        ):
+            raise HTTPException(404, "File hasil inference tidak ditemukan.")
+        return FileResponse(path, filename=filename)
 
     @lru_cache(maxsize=3)
     def editor(run_id: str) -> FastAPI:
+        if not run_id.startswith("teacher-smoke-"):
+            raise FileNotFoundError(run_id)
         state = teacher.state(run_id)
         if state["status"] != "complete" or not (assets / "index.html").is_file():
             raise FileNotFoundError(run_id)
