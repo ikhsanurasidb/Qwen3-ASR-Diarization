@@ -33,7 +33,7 @@ from qwen3_asr_diarization.scoring import score_corpus
 from qwen3_asr_diarization.teacher_cli import add_teacher_command, run_teacher_command
 
 
-def _doctor(check_gpu: bool) -> int:
+def _doctor(check_gpu: bool, gpu_device: str = "cuda:0", gpu_dtype: str = "float32") -> int:
     print(f"Python: {sys.version.split()[0]}")
     failed = False
     for executable in ("ffmpeg", "ffprobe"):
@@ -58,17 +58,29 @@ def _doctor(check_gpu: bool) -> int:
     if check_gpu:
         try:
             import torch
-        except ImportError:
-            print("PyTorch: not installed")
+        except (ImportError, OSError) as exc:
+            print(f"PyTorch could not be loaded: {exc}", file=sys.stderr)
             return 1
 
         print(f"PyTorch: {torch.__version__}")
+        print(f"PyTorch CUDA build: {torch.version.cuda}")
         print(f"CUDA available: {torch.cuda.is_available()}")
         if not torch.cuda.is_available():
             return 1
-        probe = torch.randn((32, 32), device="cuda")
-        cuda_result = (probe @ probe.T).mean().item()
-        print(f"CUDA device: {torch.cuda.get_device_name()}")
+        try:
+            device = torch.device(gpu_device)
+            if device.type != "cuda":
+                raise ValueError("--gpu-device must select a CUDA device")
+            props = torch.cuda.get_device_properties(device)
+            print(f"CUDA device: {props.name} ({device})")
+            print(f"Compute capability: {props.major}.{props.minor}")
+            print(f"Total VRAM: {props.total_memory / 2**30:.2f} GiB")
+            print(f"Probe dtype: {gpu_dtype}")
+            probe = torch.randn((32, 32), device=device, dtype=getattr(torch, gpu_dtype))
+            cuda_result = (probe @ probe.T).mean().item()
+        except (RuntimeError, ValueError, AssertionError) as exc:
+            print(f"CUDA operation failed: {exc}", file=sys.stderr)
+            return 1
         print(f"CUDA operation: passed ({cuda_result:.6f})")
 
     return int(failed)
@@ -167,6 +179,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run a real PyTorch CUDA operation. Requires a working CUDA installation.",
     )
+    doctor_parser.add_argument("--gpu-device", default="cuda:0")
+    doctor_parser.add_argument(
+        "--gpu-dtype", choices=("float32", "float16", "bfloat16"), default="float32"
+    )
 
     manifest_parser = commands.add_parser(
         "validate-manifest", help="Validate episode JSONL records."
@@ -260,7 +276,7 @@ def main() -> int:
             print(f"{args.command}: {exc}", file=sys.stderr)
             return 1
     if args.command == "doctor":
-        return _doctor(args.gpu)
+        return _doctor(args.gpu, args.gpu_device, args.gpu_dtype)
     if args.command == "validate-manifest":
         return _validate_manifest(args.manifest, args.audio_root)
     if args.command == "validate-annotations":
