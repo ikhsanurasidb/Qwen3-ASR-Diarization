@@ -24,6 +24,14 @@ def main() -> None:
             for statement in guard.body
             for child in ast.walk(statement)
         }
+        if path == PACKAGE / "model_runtime.py":
+            allowed.update(
+                statement
+                for function in tree.body
+                if isinstance(function, ast.FunctionDef)
+                and function.name in {"load_qwen", "load_scicom", "load_nemo"}
+                for statement in function.body
+            )
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
@@ -33,7 +41,7 @@ def main() -> None:
                 continue
             for module in modules:
                 root = module.split(".")[0]
-                if root in MODEL_PACKAGES and (root != "torch" or node not in allowed):
+                if root in MODEL_PACKAGES and node not in allowed:
                     errors.append(
                         f"{path.name}:{node.lineno}: move {module} to an opt-in backend "
                         "and keep model imports behind its runtime entry point"

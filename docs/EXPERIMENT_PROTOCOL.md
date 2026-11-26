@@ -71,3 +71,24 @@ huruf dan pemisah tanda baca, serta mempertahankan angka dan filler sebagai
 token yang ditulis. Nilai `rate` berupa rasio, dan `null` jika penyebut nol.
 Berkas hipotesis kosong yang valid adalah RTTM kosong dan SegLST `[]`.
 Berkas hilang atau rusak menggagalkan run.
+
+## Adapter model (A10)
+
+`model_adapters.py` menerima blok PCM mono 16 kHz sampai 30 detik.
+Qwen Transformers merekam token asli, teks sebelum normalisasi scoring,
+jumlah posisi mel valid, serta aktivasi terpilih sebelum proyeksi dari
+satu kali forward encoder saat generate. Adapter mengharapkan keluaran
+packed `T × 1024` dan proyeksi `T × 2048`. Pemetaan waktu fitur dan pilot
+paritas pada checkpoint asli dilakukan di A14/H03.
+
+Scicom menerima urutan kata asli dan mengembalikan waktu episode. Kata
+yang tidak bisa disejajarkan dipertahankan dengan alasan kegagalan.
+NeMo memproses WAV episode utuh dalam mode streaming dengan batch satu
+dan memotong probabilitas ke jumlah frame valid. Loader opsional menerima
+checkpoint lokal. Gunakan snapshot Scicom yang kode `align.py`-nya telah
+ditinjau karena loader menjalankan kode tersebut. Catat revisi snapshot
+Qwen dan Scicom, serta SHA-256 checkpoint NeMo.
+
+Rujukan upstream: [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR),
+[Scicom Forced Aligner](https://huggingface.co/Scicom-intl/Where-Words-Begin-and-End-Whisper-Large-V3-Turbo),
+dan [Streaming Sortformer v2.1](https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1).

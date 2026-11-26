@@ -1,0 +1,94 @@
+"""Exercise adapter logic with model-shaped CPU fakes."""
+
+import unittest
+from types import SimpleNamespace
+
+from qwen3_asr_diarization.model_adapters import AudioBlock, QwenTransformers, ScicomAligner
+
+
+class Hooks:
+    def __init__(self) -> None:
+        self.callbacks = []
+
+    def register_forward_hook(self, callback):
+        self.callbacks.append(callback)
+        return SimpleNamespace(remove=lambda: self.callbacks.remove(callback))
+
+    def emit(self, output):
+        for callback in self.callbacks:
+            assert callback(self, (), output) is None
+
+
+class Array:
+    def __init__(self, shape):
+        self.shape = shape
+
+    def detach(self):
+        return self
+
+    def __getitem__(self, _key):
+        return self
+
+    def tolist(self):
+        return [41, 42]
+
+
+class Processor:
+    def apply_chat_template(self, *_args, **_kwargs):
+        return "prompt"
+
+    def __call__(self, **_kwargs):
+        class Batch(dict):
+            def to(self, _target):
+                return self
+
+        return Batch(
+            input_ids=Array((1, 7)),
+            feature_attention_mask=SimpleNamespace(sum=lambda: SimpleNamespace(item=lambda: 100)),
+        )
+
+    def batch_decode(self, *_args, **_kwargs):
+        return ["iya"]
+
+
+class AdapterTests(unittest.TestCase):
+    def test_shared_hooks_leave_generation_and_decoder_tokens_intact(self) -> None:
+        encoder = Hooks()
+        encoder.layers = [Hooks() for _ in range(24)]
+
+        def generate(**_kwargs):
+            for layer in encoder.layers:
+                layer.emit((Array((13, 1024)),))
+            encoder.emit(SimpleNamespace(last_hidden_state=Array((13, 2048))))
+            return SimpleNamespace(sequences=Array((1, 9)))
+
+        model = SimpleNamespace(
+            thinker=SimpleNamespace(audio_tower=encoder),
+            device="cpu",
+            dtype="float32",
+            generate=generate,
+        )
+        adapter = QwenTransformers(
+            model, Processor(), "fixture", list, lambda raw, **_: ("Indonesian", raw)
+        )
+        plain = adapter.transcribe(AudioBlock(0, [0.0] * 16000))
+        shared = adapter.transcribe(AudioBlock(0, [0.0] * 16000), (14, 24))
+        self.assertEqual(plain.token_ids, shared.token_ids)
+        self.assertEqual(shared.encoder_calls, 1)
+        self.assertEqual(shared.valid_positions, 13)
+        self.assertEqual(shared.valid_mel_frames, 100)
+        self.assertEqual(set(shared.features), {14, 24})
+        self.assertFalse(encoder.callbacks or any(layer.callbacks for layer in encoder.layers))
+
+    def test_alignment_recovers_episode_time_and_preserves_failed_words(self) -> None:
+        def align(_audio, words, **_kwargs):
+            return [
+                {"word": words[0], "start": 0.1, "end": 0.4},
+                {"word": words[1], "start": 1.0, "end": 1.0},
+            ]
+
+        adapter = ScicomAligner(SimpleNamespace(align=align), "fixture", list)
+        result = adapter.align(AudioBlock(30 * 16000, [0.0] * 16000), "Iya, betul")
+        self.assertEqual([word.text for word in result], ["Iya,", "betul"])
+        self.assertEqual((result[0].start_s, result[0].end_s), (30.1, 30.4))
+        self.assertEqual(result[1].failure, "invalid-alignment-range")

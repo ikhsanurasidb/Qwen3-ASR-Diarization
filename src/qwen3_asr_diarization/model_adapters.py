@@ -1,0 +1,295 @@
+"""Model boundaries for shared Qwen inference, Scicom alignment and NeMo baseline."""
+
+from __future__ import annotations
+
+import math
+import sys
+import wave
+from array import array
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from qwen3_asr_diarization.contracts import ContractError
+from qwen3_asr_diarization.grid import FRAME_SAMPLES, SAMPLE_RATE
+
+MAX_BLOCK_SAMPLES = 30 * SAMPLE_RATE
+FEATURE_LAYERS = (8, 12, 14, 16, 20, 24)
+
+
+@dataclass(frozen=True)
+class AudioBlock:
+    offset_sample: int
+    samples: Sequence[float]
+
+    def __post_init__(self) -> None:
+        if self.offset_sample < 0 or not 0 < len(self.samples) <= MAX_BLOCK_SAMPLES:
+            raise ContractError("an audio block must contain 1 sample to 30 seconds at 16 kHz")
+
+    @property
+    def duration_s(self) -> float:
+        return len(self.samples) / SAMPLE_RATE
+
+
+def wav_blocks(path: Path, block_samples: int = MAX_BLOCK_SAMPLES) -> Iterator[AudioBlock]:
+    if not 0 < block_samples <= MAX_BLOCK_SAMPLES:
+        raise ContractError("block size must be at most 30 seconds at 16 kHz")
+    with wave.open(str(path), "rb") as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (SAMPLE_RATE, 1, 2):
+            raise ContractError("model input must be PCM16 mono WAV at 16 kHz")
+        offset = 0
+        while raw := wav.readframes(block_samples):
+            pcm = array("h", raw)
+            if sys.byteorder == "big":
+                pcm.byteswap()
+            samples = array("f", (sample / 32768 for sample in pcm))
+            yield AudioBlock(offset, samples)
+            offset += len(samples)
+        if offset != wav.getnframes():
+            raise ContractError("WAV ended before its declared sample count")
+
+
+@dataclass(frozen=True)
+class Transcript:
+    text: str
+    raw_text: str
+    token_ids: tuple[int, ...] = ()
+    features: dict[int, Any] | None = None
+    valid_positions: int | None = None
+    valid_mel_frames: int | None = None
+    encoder_calls: int = 0
+
+
+@dataclass(frozen=True)
+class AlignedWord:
+    text: str
+    start_s: float | None
+    end_s: float | None
+    failure: str | None = None
+
+
+@dataclass(frozen=True)
+class SpeakerTurn:
+    start_s: float
+    end_s: float
+    speaker_slot: str
+
+
+@dataclass(frozen=True)
+class Diarization:
+    turns: tuple[SpeakerTurn, ...]
+    probabilities: tuple[tuple[float, ...], ...] = ()
+
+
+class ASR(Protocol):
+    revision: str
+
+    def transcribe(self, block: AudioBlock, feature_layers: Sequence[int] = ()) -> Transcript: ...
+
+
+class Aligner(Protocol):
+    revision: str
+
+    def align(self, block: AudioBlock, text: str) -> list[AlignedWord]: ...
+
+
+class Diarizer(Protocol):
+    revision: str
+
+    def diarize(self, wav: Path, sample_count: int) -> Diarization: ...
+
+
+class QwenTransformers:
+    """Observe the same native generate call used for the ASR output."""
+
+    def __init__(
+        self,
+        model: Any,
+        processor: Any,
+        revision: str,
+        prepare_waveform: Callable[[Sequence[float]], Any],
+        parse_output: Callable[..., tuple[str, str]],
+        *,
+        language: str = "Indonesian",
+        max_new_tokens: int = 512,
+    ) -> None:
+        self.model = model
+        self.processor = processor
+        self.revision = revision
+        self.prepare_waveform = prepare_waveform
+        self.parse_output = parse_output
+        self.language = language
+        self.max_new_tokens = max_new_tokens
+
+    def transcribe(self, block: AudioBlock, feature_layers: Sequence[int] = ()) -> Transcript:
+        if len(set(feature_layers)) != len(feature_layers) or any(
+            layer not in FEATURE_LAYERS for layer in feature_layers
+        ):
+            raise ContractError(f"feature layers must be unique members of {FEATURE_LAYERS}")
+        encoder = self.model.thinker.audio_tower
+        if len(encoder.layers) != 24:
+            raise ContractError("expected a Qwen 1.7B audio encoder with 24 blocks")
+
+        prompt = (
+            self.processor.apply_chat_template(
+                [
+                    {"role": "system", "content": ""},
+                    {"role": "user", "content": [{"type": "audio", "audio": ""}]},
+                ],
+                add_generation_prompt=True,
+                tokenize=False,
+            )
+            + f"language {self.language}<asr_text>"
+        )
+        inputs = (
+            self.processor(
+                text=[prompt],
+                audio=[self.prepare_waveform(block.samples)],
+                return_tensors="pt",
+                padding=True,
+            )
+            .to(self.model.device)
+            .to(self.model.dtype)
+        )
+        valid_mel = int(inputs["feature_attention_mask"].sum().item())
+        captures: dict[int, Any] = {}
+        calls: list[Any] = []
+
+        def observe_encoder(_module: Any, _inputs: Any, output: Any) -> None:
+            calls.append(output.last_hidden_state.shape)
+
+        def observe_layer(layer: int) -> Callable[..., None]:
+            def capture(_module: Any, _inputs: Any, output: Any) -> None:
+                tensor = output[0] if isinstance(output, tuple) else output
+                if layer in captures:
+                    raise ContractError(f"audio block {layer} ran more than once")
+                captures[layer] = tensor.detach()
+
+            return capture
+
+        hooks = []
+        try:
+            hooks.append(encoder.register_forward_hook(observe_encoder))
+            for layer in feature_layers:
+                hooks.append(encoder.layers[layer - 1].register_forward_hook(observe_layer(layer)))
+            generated = self.model.generate(
+                **inputs,
+                max_new_tokens=self.max_new_tokens,
+                do_sample=False,
+            )
+        finally:
+            for hook in hooks:
+                hook.remove()
+
+        if len(calls) != 1 or len(calls[0]) != 2 or calls[0][-1] != 2048:
+            raise ContractError("expected one audio encoder forward with a T x 2048 projection")
+        positions = int(calls[0][0])
+        if (
+            positions <= 0
+            or any(
+                tuple(captures[layer].shape) != (positions, 1024)
+                for layer in feature_layers
+                if layer in captures
+            )
+            or captures.keys() != set(feature_layers)
+        ):
+            raise ContractError("Qwen layer output must match valid T x 1024 packed positions")
+        tokens = generated.sequences[:, inputs["input_ids"].shape[1] :]
+        (raw,) = self.processor.batch_decode(
+            tokens,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        _, text = self.parse_output(raw, user_language=self.language)
+        return Transcript(text, raw, tuple(tokens[0].tolist()), captures, positions, valid_mel, 1)
+
+
+class ScicomAligner:
+    """Preserve original word order and convert block-local times to episode time."""
+
+    def __init__(
+        self,
+        runtime: Any,
+        revision: str,
+        prepare_waveform: Callable[[Sequence[float]], Any],
+        language: str = "id",
+    ) -> None:
+        self.runtime = runtime
+        self.revision = revision
+        self.prepare_waveform = prepare_waveform
+        self.language = language
+
+    def align(self, block: AudioBlock, text: str) -> list[AlignedWord]:
+        words = text.split()
+        if not words:
+            return []
+        rows = self.runtime.align(
+            self.prepare_waveform(block.samples), words, language=self.language
+        )
+        if (
+            isinstance(rows, Exception)
+            or not isinstance(rows, list)
+            or [row.get("word") for row in rows] != words
+        ):
+            reason = str(rows) if isinstance(rows, Exception) else "alignment-word-mismatch"
+            return [AlignedWord(word, None, None, reason) for word in words]
+        result = []
+        offset = block.offset_sample / SAMPLE_RATE
+        for word, row in zip(words, rows, strict=True):
+            start, end = row.get("start"), row.get("end")
+            if (
+                type(start) in (int, float)
+                and type(end) in (int, float)
+                and 0 <= start < min(end, block.duration_s)
+                and end <= block.duration_s + 0.0005
+            ):
+                result.append(
+                    AlignedWord(word, offset + start, offset + min(end, block.duration_s))
+                )
+            else:
+                result.append(AlignedWord(word, None, None, "invalid-alignment-range"))
+        return result
+
+
+class NemoSortformer:
+    """Run the intact streaming model once per episode using batch size one."""
+
+    def __init__(self, runtime: Any, revision: str, postprocessing: Path | None = None) -> None:
+        self.runtime = runtime
+        self.revision = revision
+        self.postprocessing = postprocessing
+
+    def diarize(self, wav: Path, sample_count: int) -> Diarization:
+        if sample_count <= 0:
+            raise ContractError("diarization requires nonempty WAV")
+        turns, tensors = self.runtime.diarize(
+            audio=[str(wav)],
+            batch_size=1,
+            include_tensor_outputs=True,
+            postprocessing_yaml=str(self.postprocessing) if self.postprocessing else None,
+            verbose=False,
+        )
+        (rows,), (tensor,) = turns, tensors
+        valid = (sample_count + FRAME_SAMPLES - 1) // FRAME_SAMPLES
+        if len(tensor.shape) == 3 and tensor.shape[0] == 1:
+            tensor = tensor[0]
+        if len(tensor.shape) != 2 or tensor.shape[0] < valid or tensor.shape[1] != 4:
+            raise ContractError("NeMo output must cover the valid 80 ms frames and four slots")
+        probabilities = tuple(tuple(row) for row in tensor[:valid].detach().cpu().tolist())
+        if any(not 0 <= value <= 1 for row in probabilities for value in row):
+            raise ContractError("NeMo output contains invalid probabilities")
+
+        duration = sample_count / SAMPLE_RATE
+        segments = []
+        for row in rows:
+            start_s, end_s, label = row.split()
+            start, end = float(start_s), float(end_s)
+            index = int(label.removeprefix("speaker_"))
+            if not (
+                math.isfinite(start) and math.isfinite(end) and 0 <= start < end and 0 <= index < 4
+            ):
+                raise ContractError(f"invalid NeMo speaker interval: {row}")
+            if start < duration:
+                segments.append(SpeakerTurn(start, min(end, duration), f"SPK{index}"))
+        return Diarization(tuple(segments), probabilities)
