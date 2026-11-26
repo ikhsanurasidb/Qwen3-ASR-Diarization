@@ -70,3 +70,22 @@ hash audio yang dipakai lebih dari sekali. Exit code 1 dengan laporan JSON
 menandakan kebocoran identitas atau audio duplikat. Pindahkan seluruh komponen
 ke satu partisi dan tinjau duplikat sebelum mengulang audit. Penetapan enam
 episode test dan penguncian manifest tetap dilakukan di H02.
+
+## Grid dan manifest latih
+
+```sh
+qwen-diar train-manifest fixtures/manifest.jsonl fixtures/intervals.jsonl > training.jsonl
+```
+
+Gunakan manifest dengan split yang sudah diperiksa. Keluaran menunjuk WAV utuh
+melalui `audio_path`. Setiap record memuat `offset_sample`, `valid_samples`,
+empat `speaker_slots`, serta `targets` dan `mask` untuk 750 frame (60 detik).
+Jendela baru mulai tiap 30 detik selama onset masih berada di dalam WAV.
+Waktu label dibulatkan ke sampel 16 kHz terdekat. Slot diurutkan menurut onset
+aktif dalam jendela, onset pertama dalam episode, lalu ID. Gabungkan interval
+pembicara yang sama sebelum menghitung aktivitas. Slot aktif jika bicara
+mencakup sedikitnya setengah frame valid. Padding memiliki mask nol.
+
+Gunakan `episode_frames(sample_count)` untuk evaluasi berurutan dengan grid
+80 ms. Frame terakhir berhenti tepat di sampel akhir. State latih direset per
+jendela, sedangkan evaluasi meneruskan state dalam satu episode.

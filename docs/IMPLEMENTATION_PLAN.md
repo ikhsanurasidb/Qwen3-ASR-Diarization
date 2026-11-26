@@ -8,6 +8,7 @@ Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi
 
 - **Selesai:** A01 fondasi paket dan CLI, A02 kontrak data, fixture dan validator, A03 protokol penelitian serta tabel hasil kosong.
 - **Diimplementasikan:** A04 CI CPU Linux/Windows dan A05 ingest serta audit split. Pemeriksaan lokal Linux sudah berjalan. Job Windows menunggu eksekusi di GitHub Actions.
+- **A06 selesai:** generator manifest latih dan grid evaluasi diverifikasi dengan fixture CPU.
 - **Menunggu input peneliti:** H01 inventaris dan izin sumber podcast. Form pengumpulan ada di [HUMAN_DATA_INVENTORY.md](HUMAN_DATA_INVENTORY.md). Kandidat dan status izin harus diberikan atau diverifikasi manusia sebelum audio nyata diproses.
 
 ## Lingkungan dan cara mengambil tiket

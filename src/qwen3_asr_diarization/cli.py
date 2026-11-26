@@ -14,12 +14,14 @@ from pathlib import Path
 
 from qwen3_asr_diarization.contracts import (
     ContractError,
+    IntervalRecord,
     load_intervals,
     load_manifest,
     load_uem,
     load_words,
     validate_run_metadata,
 )
+from qwen3_asr_diarization.grid import training_windows
 from qwen3_asr_diarization.ingest import audit_split, ingest_audio
 
 
@@ -123,6 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
+    train_parser = commands.add_parser(
+        "train-manifest", help="Write independent training windows as JSONL."
+    )
+    train_parser.add_argument("manifest", type=Path)
+    train_parser.add_argument("intervals", type=Path)
+
     ingest_parser = commands.add_parser("ingest-audio", help="Normalize a local audio file.")
     ingest_parser.add_argument("source", type=Path)
     ingest_parser.add_argument("--audio-root", type=Path, required=True)
@@ -174,6 +182,29 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command == "train-manifest":
+        try:
+            episodes = load_manifest(args.manifest)
+            intervals_by_episode: dict[str, list[IntervalRecord]] = {}
+            for interval in load_intervals(args.intervals, episodes):
+                intervals_by_episode.setdefault(interval.episode_id, []).append(interval)
+            train_episodes = [episode for episode in episodes if episode.split == "train"]
+            if not train_episodes:
+                raise ContractError("manifest has no train episodes")
+            missing = [
+                episode.episode_id
+                for episode in train_episodes
+                if episode.episode_id not in intervals_by_episode
+            ]
+            if missing:
+                raise ContractError(f"train episodes lack annotations: {', '.join(missing)}")
+            for episode in train_episodes:
+                for window in training_windows(episode, intervals_by_episode[episode.episode_id]):
+                    print(json.dumps(asdict(window), separators=(",", ":")))
+        except (OSError, ContractError) as exc:
+            print(f"train-manifest: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if args.command in {"ingest-audio", "audit-split"}:
         try:
             if args.command == "ingest-audio":
