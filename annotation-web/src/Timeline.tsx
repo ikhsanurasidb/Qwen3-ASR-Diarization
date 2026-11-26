@@ -15,6 +15,7 @@ interface Props {
   seek: (seconds: number) => void;
   resize: (turn: Turn, side: "start_sample" | "end_sample", sample: number) => void;
   beginEdit: () => void;
+  readOnly?: boolean;
 }
 
 export function Timeline(props: Props) {
@@ -65,7 +66,7 @@ export function Timeline(props: Props) {
                 onClick={event => { event.stopPropagation(); select(turn); }}>
                 {turn.text || "Tanpa teks"}
               </button>
-              {(["start_sample", "end_sample"] as const).map(side => {
+              {!props.readOnly && (["start_sample", "end_sample"] as const).map(side => {
                 if ((side === "start_sample" && start < viewport.start) ||
                     (side === "end_sample" && end > viewport.end)) return null;
                 return <span className={`handle ${side === "start_sample" ? "start" : "end"}`}

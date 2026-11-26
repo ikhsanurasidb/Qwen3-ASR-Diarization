@@ -20,8 +20,10 @@ function App() {
   const [reviewed, setReviewed] = useState({ diarization: false, transcript: false });
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState("");
+  const readOnly = episode?.read_only === true;
 
   async function exportSnapshot() {
+    if (readOnly) return;
     setExporting(true);
     setExportMessage("");
     try {
@@ -68,10 +70,12 @@ function App() {
   ) : 0;
 
   function remember() {
+    if (readOnly) return;
     history.current = [...history.current.slice(-49), draft];
   }
 
   function edit(next: Draft) {
+    if (readOnly) return;
     remember();
     setDraft({ ...next, words: checkWords(next.words, next.turns) });
   }
@@ -100,6 +104,7 @@ function App() {
   }
 
   function updateTurn(item: Turn, change: Partial<Turn>, record = true) {
+    if (readOnly) return;
     if (record) remember();
     if (looping) stopLoop();
     setDraft(current => {
@@ -201,13 +206,13 @@ function App() {
   return <>
     <header className="topbar">
       <div className="shell heading">
-        <div><p className="eyebrow">Qwen3 ASR · Anotasi lokal</p><h1>Editor anotasi podcast</h1></div>
+        <div><p className="eyebrow">Qwen3 ASR · Anotasi lokal</p><h1>{readOnly ? "Hasil inference" : "Editor anotasi podcast"}</h1></div>
       {episode && <div className="episode"><strong>{episode.episode.episode_id}</strong>
-          <span>Revisi {sync.revision} · {sync.finalized ? "Snapshot final" : "Draf"}</span></div>}
+          <span>{readOnly ? "Baca saja" : `Revisi ${sync.revision} · ${sync.finalized ? "Snapshot final" : "Draf"}`}</span></div>}
       </div>
     </header>
     <main className="shell">
-      {episode && <section className="panel sync-bar" aria-label="Penyimpanan draf">
+      {episode && !readOnly && <section className="panel sync-bar" aria-label="Penyimpanan draf">
         <div className="sync-controls">
           <span role="status">{
             { saved: "Tersimpan", pending: "Menunggu autosave", saving: "Menyimpan…", conflict: "Konflik revisi", error: "Gagal menyimpan" }[sync.status]
@@ -253,6 +258,7 @@ function App() {
           {!player.ready && !player.error && <span className="loading">Memuat waveform…</span>}
         </div></div>
         <Timeline speakers={speakers} turns={turns} viewport={player.viewport} time={player.time} rate={rate}
+          readOnly={readOnly}
           sampleCount={sampleCount} selected={selected} select={select} seek={seconds => { stopLoop(); player.seek(seconds); }}
           resize={(item, side, sample) => updateTurn(item, { [side]: sample }, false)} beginEdit={remember} />
         <div className="navigation">
@@ -271,45 +277,60 @@ function App() {
             selected={selected} select={select} /> : <p className="empty">{episode ? "Belum ada giliran." : "Memuat episode…"}</p>}
         </section>
         <section className="panel" aria-labelledby="inspect-title">
-          <div className="section-head"><h2 id="inspect-title">Edit giliran</h2>
-            <div className="actions"><button onClick={addTurn} disabled={!episode}>Tambah</button>
-              <button onClick={undo} disabled={!history.current.length}>Urungkan</button></div></div>
+          <div className="section-head"><h2 id="inspect-title">{readOnly ? "Detail giliran" : "Edit giliran"}</h2>
+            {!readOnly && <div className="actions"><button onClick={addTurn} disabled={!episode}>Tambah</button>
+              <button onClick={undo} disabled={!history.current.length}>Urungkan</button></div>}</div>
           {turn ? <div className="inspector">
             <div className="fields">
-              <label>Pembicara <select value={turn.speaker_id} onChange={event => updateTurn(turn, { speaker_id: event.target.value })}>
+              <label>Pembicara <select disabled={readOnly} value={turn.speaker_id} onChange={event => updateTurn(turn, { speaker_id: event.target.value })}>
                 {speakers.map(speaker => <option key={speaker}>{speaker}</option>)}
               </select></label>
               <TimeField key={`${turn.turn_id}-start`} label="Mulai (detik)" sample={turn.start_sample} rate={rate}
+                readOnly={readOnly}
                 update={sample => sample >= 0 && sample < turn.end_sample && (updateTurn(turn, {start_sample: sample}), true)} />
               <TimeField key={`${turn.turn_id}-end`} label="Akhir (detik)" sample={turn.end_sample} rate={rate}
+                readOnly={readOnly}
                 update={sample => sample > turn.start_sample && sample <= sampleCount && (updateTurn(turn, {end_sample: sample}), true)} />
             </div>
-            <label>Teks giliran <textarea key={turn.turn_id} value={turn.text} rows={3}
+            <label>Teks giliran <textarea readOnly={readOnly} key={turn.turn_id} value={turn.text} rows={3}
               onFocus={remember} onChange={event => updateTurn(turn, { text: event.target.value }, false)} /></label>
             <p className="muted">{
               episode?.turns.find(item => item.turn_id === turn.turn_id)?.text !== turn.text
                 ? "Teks diubah dalam draf"
                 : `Asal teks: ${turn.text_source}`
             }</p>
-            <div className="actions edits">
+            {!readOnly && <div className="actions edits">
               <button onClick={split} disabled={overlapStart <= turn.start_sample || overlapStart >= turn.end_sample}>Bagi di kursor</button>
               <button onClick={merge} disabled={!nextTurn}>Gabung berikutnya</button>
               <button className="danger" onClick={remove}>Hapus</button>
-            </div>
-            <div className="word-title"><h3>Kata</h3><button onClick={() => {
+            </div>}
+            <div className="word-title"><h3>Kata</h3>{!readOnly && <button onClick={() => {
               const word: Word = { word_id: crypto.randomUUID(), turn_id: turn.turn_id,
                 ordinal: draft.words.reduce((max, item) => Math.max(max, item.ordinal), -1) + 1,
                 text: "", start_sample: null, end_sample: null, needs_review: true };
               edit({ ...draft, words: [...draft.words, word] });
-            }}>Tambah kata</button></div>
+            }}>Tambah kata</button>}</div>
             {words.map(word => <WordEditor key={word.word_id} word={word} rate={rate} turn={turn}
+              readOnly={readOnly}
               edit={editWord} remember={remember} play={playRange}
               remove={() => edit({ ...draft, words: draft.words.filter(item => item.word_id !== word.word_id) })} />)}
-            {unassigned.length > 0 && <div className="unassigned"><h3>Belum ditetapkan</h3>
+            {!readOnly && unassigned.length > 0 && <div className="unassigned"><h3>Belum ditetapkan</h3>
               {unassigned.map(word => <button key={word.word_id} onClick={() => editWord(word, { turn_id: turn.turn_id })}>
                 Kaitkan “{word.text}”
               </button>)}</div>}
           </div> : <p className="empty">Pilih giliran dari timeline atau transkrip.</p>}
+          {readOnly && unassigned.length > 0 && <details className="inspector">
+            <summary>{unassigned.length} kata tanpa giliran yang cocok</summary>
+            <ul>{unassigned.map(word => <li key={word.word_id}>
+              {word.text}{word.speaker_slot ? ` · ${word.speaker_slot}` : ""}
+              {word.start_sample !== null && word.end_sample !== null
+                && word.start_sample >= 0 && word.start_sample < word.end_sample
+                && word.end_sample <= sampleCount && <>{" · "}
+                {timeLabel(word.start_sample / rate)}–{timeLabel(word.end_sample / rate)}
+                {" "}<button disabled={!player.ready} onClick={() => playRange(word.start_sample!, word.end_sample!)}>Putar</button>
+              </>}
+            </li>)}</ul>
+          </details>}
           {message && <p role="status" className="empty">{message}</p>}
         </section>
       </div>
@@ -317,12 +338,13 @@ function App() {
   </>;
 }
 
-function TimeField({ label, sample, rate, update }: {
-  label: string; sample: number; rate: number; update: (sample: number) => boolean;
+function TimeField({ label, sample, rate, update, readOnly }: {
+  label: string; sample: number; rate: number; update: (sample: number) => boolean; readOnly?: boolean;
 }) {
   const [error, setError] = useState(false);
-  return <label>{label}<input key={sample} type="number" min="0" step="any" aria-invalid={error}
+  return <label>{label}<input readOnly={readOnly} key={sample} type="number" min="0" step="any" aria-invalid={error}
     defaultValue={sample / rate} onBlur={event => {
+      if (readOnly) return;
       const value = event.target.valueAsNumber;
       const nextSample = Math.round(value * rate);
       const valid = Number.isFinite(value) && (nextSample === sample || update(nextSample));
@@ -331,19 +353,20 @@ function TimeField({ label, sample, rate, update }: {
     }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label>;
 }
 
-function WordEditor({ word, turn, rate, edit, remember, play, remove }: {
+function WordEditor({ word, turn, rate, edit, remember, play, remove, readOnly }: {
   word: Word; turn: Turn; rate: number;
   edit: (word: Word, change: Partial<Word>, record?: boolean) => void;
   remember: () => void;
   play: (start: number, end: number) => void;
   remove: () => void;
+  readOnly?: boolean;
 }) {
   const hasValidTime = word.start_sample !== null && word.end_sample !== null
-    && word.start_sample >= turn.start_sample && word.end_sample <= turn.end_sample
+    && (readOnly || (word.start_sample >= turn.start_sample && word.end_sample <= turn.end_sample))
     && word.start_sample < word.end_sample;
   return <div className="word">
     <div className="word-header">
-      <input aria-label="Teks kata" value={word.text} onFocus={remember}
+      <input aria-label="Teks kata" readOnly={readOnly} value={word.text} onFocus={remember}
         onChange={event => edit(word, { text: event.target.value, needs_review: true }, false)} />
       <button aria-label={`Putar kata ${word.text}`} onClick={() => play(
         hasValidTime ? word.start_sample! : turn.start_sample,
@@ -351,20 +374,20 @@ function WordEditor({ word, turn, rate, edit, remember, play, remove }: {
       )}>Putar</button>
     </div>
     <div className="fields word-fields">
-      <TimeField label="Mulai kata" sample={word.start_sample ?? turn.start_sample} rate={rate}
+      {(!readOnly || word.start_sample !== null) && <TimeField label="Mulai kata" sample={word.start_sample ?? turn.start_sample} rate={rate} readOnly={readOnly}
         update={sample => sample >= turn.start_sample && sample < (word.end_sample ?? turn.end_sample) &&
-          (edit(word, { start_sample: sample, end_sample: word.end_sample ?? turn.end_sample, needs_review: false }), true)} />
-      <TimeField label="Akhir kata" sample={word.end_sample ?? turn.end_sample} rate={rate}
+          (edit(word, { start_sample: sample, end_sample: word.end_sample ?? turn.end_sample, needs_review: false }), true)} />}
+      {(!readOnly || word.end_sample !== null) && <TimeField label="Akhir kata" sample={word.end_sample ?? turn.end_sample} rate={rate} readOnly={readOnly}
         update={sample => sample > (word.start_sample ?? turn.start_sample) && sample <= turn.end_sample &&
-          (edit(word, { end_sample: sample, start_sample: word.start_sample ?? turn.start_sample, needs_review: false }), true)} />
+          (edit(word, { end_sample: sample, start_sample: word.start_sample ?? turn.start_sample, needs_review: false }), true)} />}
       {word.needs_review && <span className="review">Perlu ditinjau</span>}
     </div>
-    <div className="actions">
+    {!readOnly && <div className="actions">
       {word.needs_review && <button
         disabled={!word.text.trim() || (!hasValidTime && (word.start_sample !== null || word.end_sample !== null))}
         onClick={() => edit(word, { needs_review: false })}>Tandai kata ditinjau</button>}
       <button className="danger" onClick={remove}>Hapus kata</button>
-    </div>
+    </div>}
   </div>;
 }
 

@@ -1,9 +1,12 @@
 """Loopback media server for the single-episode annotation editor."""
 
 import argparse
+import json
 import sys
 import wave
 from array import array
+from collections import defaultdict
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,10 +22,12 @@ from qwen3_asr_diarization.annotations import (
 )
 from qwen3_asr_diarization.contracts import (
     ContractError,
+    EpisodeRecord,
+    load_manifest,
     parse_episode_record,
     validate_episode_audio,
 )
-from qwen3_asr_diarization.scoring import score_corpus
+from qwen3_asr_diarization.scoring import read_rttm, score_corpus
 
 PEAK_BLOCK = 320
 
@@ -42,26 +47,15 @@ def build_peaks(path: Path, digest: str, modified_ns: int, size: int) -> list[fl
     return peaks
 
 
-def create_app(
-    database: Path,
-    audio_root: Path,
-    episode_id: str,
-    static: Path | None = None,
-    *,
-    export_root: Path | None = None,
-    reference: Path | None = None,
-    author: str = "annotator-local",
-) -> "FastAPI":
+def _media_app(
+    episode: EpisodeRecord, sample_count: int, audio_root: Path
+) -> "tuple[FastAPI, Callable[[], None]]":
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import FileResponse
-    from fastapi.staticfiles import StaticFiles
 
-    store = AnnotationStore(database)
     root = audio_root.resolve()
-    initial = store.read(episode_id)
-    episode = parse_episode_record(initial["episode"], 1)
     frames, width = validate_episode_audio(episode, root)
-    if width != 2 or frames != initial["episode"]["sample_count"]:
+    if width != 2 or frames != sample_count:
         raise ContractError("editor requires PCM16 audio matching the imported sample count")
     path = (root / episode.audio_path).resolve()
     initial_stat = path.stat()
@@ -76,6 +70,46 @@ def create_app(
             raise HTTPException(409, "WAV changed; restart with the matching imported audio")
 
     app = FastAPI(title="Local annotation editor")
+
+    @app.get("/api/audio", response_class=FileResponse)
+    def audio() -> FileResponse:
+        check_media()
+        return FileResponse(path, media_type="audio/wav")
+
+    @app.get("/api/peaks")
+    def peaks() -> dict[str, object]:
+        check_media()
+        return {
+            "duration": frames / episode.sample_rate_hz,
+            "peaks": build_peaks(path, episode.audio_sha256, *fingerprint),
+        }
+
+    return app, check_media
+
+
+def _mount_static(app: "FastAPI", static: Path | None) -> None:
+    from fastapi.staticfiles import StaticFiles
+
+    if static is not None:
+        app.mount("/", StaticFiles(directory=static, html=True))
+
+
+def create_app(
+    database: Path,
+    audio_root: Path,
+    episode_id: str,
+    static: Path | None = None,
+    *,
+    export_root: Path | None = None,
+    reference: Path | None = None,
+    author: str = "annotator-local",
+) -> "FastAPI":
+    from fastapi import HTTPException
+
+    store = AnnotationStore(database)
+    initial = store.read(episode_id)
+    episode = parse_episode_record(initial["episode"], 1)
+    app, check_media = _media_app(episode, initial["episode"]["sample_count"], audio_root)
     output = export_root or database.parent / f"{database.stem}-exports"
 
     def browser_state(state: Record) -> Record:
@@ -89,6 +123,7 @@ def create_app(
             "speakers": list(episode.speaker_slots),
             "draft_key": f"{database.resolve().as_posix()}:{episode.audio_sha256}:{episode_id}",
             "scoring_available": reference is not None,
+            "read_only": False,
         }
 
     @app.get("/api/episode")
@@ -142,21 +177,89 @@ def create_app(
         except (OSError, ValueError, ImportError) as exc:
             raise HTTPException(422, str(exc)) from exc
 
-    @app.get("/api/audio", response_class=FileResponse)
-    def audio() -> FileResponse:
-        check_media()
-        return FileResponse(path, media_type="audio/wav")
+    _mount_static(app, static)
+    return app
 
-    @app.get("/api/peaks")
-    def peaks() -> dict[str, object]:
-        check_media()
+
+def create_inference_viewer(
+    bundle: Path, audio_root: Path, episode_id: str, static: Path
+) -> "FastAPI":
+    episodes = load_manifest(bundle / "manifest.jsonl")
+    if len(episodes) != 1 or episodes[0].episode_id != episode_id:
+        raise ContractError("prediction manifest must match the requested episode")
+    episode = episodes[0]
+    rate = episode.sample_rate_hz
+    count = round(episode.duration_s * rate)
+    app, _ = _media_app(episode, count, audio_root)
+    # RTTM writes seconds at eight decimal places, including the clipped last frame.
+    segments = read_rttm(bundle / "diar.rttm", episode_id, round(episode.duration_s, 8) + 1e-8)
+    turns: list[Record] = []
+    by_speaker: dict[str, list[Record]] = defaultdict(list)
+    for index, segment in enumerate(segments):
+        turn: Record = {
+            "turn_id": f"inference-{index}",
+            "speaker_id": segment.speaker,
+            "kind": "speech",
+            "start_sample": round(segment.start * rate),
+            "end_sample": min(count, round(segment.end * rate)),
+            "text": "",
+            "text_source": "inference",
+            "timing_source": "diarization",
+        }
+        turns.append(turn)
+        by_speaker[segment.speaker].append(turn)
+
+    words: list[Record] = []
+    text_by_turn: dict[str, list[str]] = defaultdict(list)
+    with (bundle / "words_attributed.jsonl").open(encoding="utf-8") as stream:
+        for ordinal, line in enumerate(stream):
+            item = json.loads(line)
+            if item["episode_id"] != episode_id:
+                raise ContractError("prediction word belongs to another episode")
+            speaker = item.get("speaker_slot")
+            start_s, end_s = item.get("start_s"), item.get("end_s")
+            start = round(start_s * rate) if start_s is not None else None
+            end = round(end_s * rate) if end_s is not None else None
+            turn_id = None
+            if start is not None and end is not None and 0 <= start < end <= count:
+                best_overlap = 0
+                for turn in by_speaker.get(speaker, []):
+                    overlap = min(end, turn["end_sample"]) - max(start, turn["start_sample"])
+                    if overlap > best_overlap:
+                        best_overlap = overlap
+                        turn_id = turn["turn_id"]
+            if turn_id is not None:
+                text_by_turn[turn_id].append(item["text"])
+            words.append(
+                {
+                    "word_id": item["word_id"],
+                    "turn_id": turn_id,
+                    "ordinal": ordinal,
+                    "text": item["text"],
+                    "start_sample": start,
+                    "end_sample": end,
+                    "speaker_slot": speaker,
+                    "needs_review": item["alignment_status"] != "aligned",
+                }
+            )
+    for turn in turns:
+        turn["text"] = " ".join(text_by_turn[turn["turn_id"]])
+
+    @app.get("/api/episode")
+    def snapshot() -> Record:
         return {
-            "duration": frames / episode.sample_rate_hz,
-            "peaks": build_peaks(path, episode.audio_sha256, *fingerprint),
+            "episode": {"episode_id": episode_id, "sample_rate_hz": rate, "sample_count": count},
+            "turns": turns,
+            "words": words,
+            "speakers": sorted(by_speaker),
+            "revision": 0,
+            "finalized": False,
+            "draft_key": "",
+            "scoring_available": False,
+            "read_only": True,
         }
 
-    if static is not None:
-        app.mount("/", StaticFiles(directory=static, html=True))
+    _mount_static(app, static)
     return app
 
 

@@ -24,7 +24,7 @@ export function useAutosave(
   const [revision, setRevision] = useState(0);
   const [finalized, setFinalized] = useState(false);
   const [message, setMessage] = useState("");
-  const key = episode ? `qwen-annotation:${episode.draft_key}` : null;
+  const key = episode && !episode.read_only ? `qwen-annotation:${episode.draft_key}` : null;
 
   function persist() {
     if (!key || !active.current) return;
@@ -40,6 +40,10 @@ export function useAutosave(
     acknowledged.current = baseline;
     setRevision(server.revision);
     setFinalized(server.finalized);
+    if (server.read_only) {
+      active.current = null;
+      return baseline;
+    }
     let local: SavedDraft | null = null;
     try {
       local = JSON.parse(localStorage.getItem(`qwen-annotation:${server.draft_key}`) ?? "null");
@@ -57,7 +61,7 @@ export function useAutosave(
 
   async function flush(finalize = false) {
     const state = active.current;
-    if (!episode || !state || busy.current || blocked.current) return;
+    if (!episode || episode.read_only || !state || busy.current || blocked.current) return;
     const latest = current.current;
     if (!finalize && !state.pending && equal(latest, acknowledged.current)) return;
     const full = [{ start_sample: 0, end_sample: episode.episode.sample_count }];
@@ -114,7 +118,7 @@ export function useAutosave(
 
   useEffect(() => {
     current.current = draft;
-    if (!episode || !active.current) return;
+    if (!episode || episode.read_only || !active.current) return;
     active.current.draft = draft;
     persist();
     if (blocked.current || busy.current || (!active.current.pending && equal(draft, acknowledged.current))) return;
@@ -130,6 +134,7 @@ export function useAutosave(
   }, [episode]);
 
   async function reload(keepLocal: boolean) {
+    if (episode?.read_only) return;
     try {
       const response = await fetch("./api/episode");
       if (!response.ok) throw new Error("Versi server tidak dapat dimuat.");

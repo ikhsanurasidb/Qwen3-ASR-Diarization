@@ -17,6 +17,7 @@ export interface Word {
   start_sample: number | null;
   end_sample: number | null;
   needs_review: boolean;
+  speaker_slot?: string | null;
 }
 
 export interface Draft {
@@ -29,6 +30,7 @@ export interface Episode extends Draft {
   finalized: boolean;
   draft_key: string;
   scoring_available: boolean;
+  read_only?: boolean;
   episode: { episode_id: string; sample_rate_hz: number; sample_count: number };
   speakers: string[];
 }

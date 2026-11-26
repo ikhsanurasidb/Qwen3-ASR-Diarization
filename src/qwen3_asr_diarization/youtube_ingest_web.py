@@ -23,6 +23,7 @@ from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from qwen3_asr_diarization.annotation_web import create_app as create_editor
+from qwen3_asr_diarization.annotation_web import create_inference_viewer
 from qwen3_asr_diarization.teacher_smoke import ACTIVE_STATUSES, TeacherSmoke
 from qwen3_asr_diarization.youtube_ingest import IngestQueue, inspect_inventory
 
@@ -233,6 +234,10 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
         if state["status"] == "complete":
             bundle = root / "prediction"
             result["files"] = [name for name in PREDICTION_FILES if (bundle / name).is_file()]
+            result["viewer_ready"] = (assets / "index.html").is_file() and all(
+                (bundle / name).is_file()
+                for name in ("manifest.jsonl", "diar.rttm", "words_attributed.jsonl")
+            )
             for name in ("timing", "memory"):
                 path = bundle / f"{name}.json"
                 if path.is_file():
@@ -362,6 +367,28 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
 
     app.mount("/teacher/editor/{run_id}", serve_editor)
 
+    @lru_cache(maxsize=3)
+    def inference_viewer(run_id: str) -> FastAPI:
+        if not run_id.startswith("inference-") or not (assets / "index.html").is_file():
+            raise FileNotFoundError(run_id)
+        state = teacher.state(run_id)
+        if state["status"] != "complete":
+            raise FileNotFoundError(run_id)
+        return create_inference_viewer(
+            teacher.runs / run_id / "prediction", teacher.audio, state["episode_id"], assets
+        )
+
+    async def serve_inference(scope: Scope, receive: Receive, send: Send) -> None:
+        endpoint: ASGIApp
+        try:
+            endpoint = await run_in_threadpool(inference_viewer, scope["path_params"]["run_id"])
+        except (KeyError, ValueError, OSError):
+            endpoint = PlainTextResponse(
+                "Hasil inference atau build editor belum tersedia.", status_code=404
+            )
+        await endpoint(scope, receive, send)
+
+    app.mount("/inference/view/{run_id}", serve_inference)
     return app
 
 

@@ -83,6 +83,7 @@
     <h2 id="detail-title">Hasil dan log</h2>
     <p id="summary" class="muted"></p>
     <p id="metrics"></p>
+    <p><a id="viewer" hidden>Buka editor · Baca saja</a></p>
     <div id="files"></div>
     <pre id="log" tabindex="0"></pre>
   </section>
@@ -170,9 +171,11 @@
     const path = "/api/inference/" + encodeURIComponent(runId);
     const response = await fetch(path, {cache: "no-store"});
     if (!response.ok) throw new Error("Detail run belum tersedia.");
-    const {run, log, timing, memory, files = []} = await response.json();
+    const {run, log, timing, memory, viewer_ready, files = []} = await response.json();
     if (selectedRun !== runId) return;
     $("details").hidden = false;
+    $("viewer").hidden = !viewer_ready;
+    $("viewer").href = "/inference/view/" + encodeURIComponent(runId) + "/";
     $("summary").textContent = run.run_id + (run.checkpoint ? " · " + run.checkpoint : "")
       + (run.mode !== "modular" ? " · threshold " + run.threshold : "") + (run.error ? " · " + run.error : "");
     $("metrics").textContent = [
