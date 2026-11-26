@@ -116,6 +116,23 @@ writing the WAV to `data/wav16k/` and the receipt to
 duration after ingest. Use the receipts for the proposed manifest and H02
 audit.
 
+Open <http://127.0.0.1:8766/teacher> to run an unlocked, single-episode
+GPU smoke test on an ingested train episode. Use the pinned local model
+snapshots from the native Windows CUDA guide. Build the annotation frontend
+using the commands above, then choose **Buat draf** and open **Buka editor**
+when the draft has been imported. The run directory in `runs/` keeps its
+temporary manifest, log, annotation database, and exports. The dashboard
+shows elapsed time and, when available, sampled GPU-wide VRAM from
+`nvidia-smi`. Keep the dashboard server running during the job. If the
+server stops, start a new run from the page.
+
+The Teacher Draft page offers **Scicom** and **Qwen3-ForcedAligner-0.6B**.
+Keep the Qwen aligner snapshot at `data/models/qwen-aligner` (revision
+`c7cbfc2048c462b0d63a45797104fc9db3ad62b7`). Its Indonesian mode is
+experimental because the aligner's published language list excludes
+Indonesian. Each run records the selected backend in its metadata. For
+CLI runs, select Qwen3 with `--aligner qwen3 --qwen-aligner data/models/qwen-aligner --qwen-aligner-revision c7cbfc2048c462b0d63a45797104fc9db3ad62b7`.
+
 ## Full research workflow
 
 See [Linux setup](docs/SETUP_LINUX.md) and
