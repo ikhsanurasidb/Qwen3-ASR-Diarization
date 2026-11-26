@@ -120,3 +120,29 @@ Checkpoint mencatat varian, hash manifest/label/NeMo, revisi dan dtype Qwen,
 konfigurasi state, optimizer dan RNG. Head fixture menggunakan bobot sintetis
 dan dilabeli sebagai fixture. Pemilihan berdasarkan dev serta pengukuran
 training GPU dilaksanakan di H05.
+
+## Inferensi dan matriks (A16)
+
+`infer-episode` menerima manifest, ID episode, root WAV, direktori hasil,
+dan opsi model. Berikan `--checkpoint` untuk shared head. Gunakan
+`--fifo-only` untuk ablation cache dengan bobot dan parameter yang sama.
+Opsi tanpa checkpoint menjalankan baseline NeMo modular.
+
+`run-matrix` membaca konfigurasi beku berisi `episode_ids`, `selected`,
+`modular_threshold` dan `variants` untuk ketiga varian. Setiap varian
+memuat path checkpoint (relatif ke file konfigurasi atau absolut) dan
+threshold. Konfigurasi menghasilkan lima kondisi unik yang memetakan
+RQ1, RQ2, dan RQ3. Runner menyimpan SegLST kedua metode atribusi dari kata
+dan waktu yang sama. Jika perlu menilai duration-majority, gunakan salinan
+bundle dengan SegLST alternatif sebagai `transcript.seglst.json`.
+
+Benchmark memuat model di dalam setiap episode untuk kedua jalur. Timer
+mencakup validasi input, decode, model, alignment, atribusi dan penulisan
+keluaran. CUDA disinkronkan pada batas pengukuran dan peak allocator dicatat.
+Beri `--warmup` episode non-test di luar matriks untuk run model nyata.
+Ulangan bernomor genap membalik urutan kondisi. RTF ringkasan dihitung dari
+total waktu / total durasi. Run gagal mencatat kondisi belum selesai di
+`matrix.json`. Gunakan direktori keluaran baru untuk menjalankan ulang.
+
+Fixture CPU membuktikan pengemasan dan aliran eksperimen. Angka fixture
+tidak digunakan untuk klaim model, performa GPU, atau kualitas riset.

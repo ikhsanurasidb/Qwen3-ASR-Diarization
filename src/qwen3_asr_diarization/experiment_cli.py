@@ -28,6 +28,32 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("--qwen-revision")
     train.add_argument("--nemo", type=Path)
 
+    inference = commands.add_parser(
+        "infer-episode", help="Write predictions from one normalized WAV."
+    )
+    matrix = commands.add_parser("run-matrix", help="Execute all frozen experiment conditions.")
+    for parser in (inference, matrix):
+        parser.add_argument("manifest", type=Path)
+        if parser is inference:
+            parser.add_argument("episode_id")
+        parser.add_argument("destination", type=Path)
+        parser.add_argument("--audio-root", type=Path, required=True)
+        parser.add_argument("--fixture", action="store_true")
+        parser.add_argument("--device")
+        parser.add_argument("--dtype", choices=("float32", "float16", "bfloat16"))
+        parser.add_argument("--qwen", type=Path)
+        parser.add_argument("--qwen-revision")
+        parser.add_argument("--scicom", type=Path)
+        parser.add_argument("--scicom-revision")
+        parser.add_argument("--nemo", type=Path)
+        parser.add_argument("--postprocessing", type=Path)
+    inference.add_argument("--checkpoint", type=Path)
+    inference.add_argument("--threshold", type=float, default=0.5)
+    inference.add_argument("--fifo-only", action="store_true")
+    matrix.add_argument("--config", type=Path, required=True)
+    matrix.add_argument("--warmup", help="ID of a non-test warm-up episode outside the matrix.")
+    matrix.add_argument("--repeats", type=int, default=1)
+
 
 def run_training_command(args: argparse.Namespace) -> int:
     try:
@@ -63,5 +89,138 @@ def run_training_command(args: argparse.Namespace) -> int:
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         print(f"train-head: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _condition_path(config_path: Path, value: object) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ContractError("checkpoint must be a path string")
+    return (config_path.parent / value).resolve(strict=True)
+
+
+def run_inference_command(args: argparse.Namespace) -> int:
+    try:
+        from qwen3_asr_diarization.contracts import load_manifest
+        from qwen3_asr_diarization.runner import (
+            Condition,
+            Runtime,
+            run_episode,
+            run_matrix,
+            write_json,
+        )
+
+        device = args.device or ("cpu" if args.fixture else "cuda:0")
+        dtype = args.dtype or ("float32" if args.fixture else "bfloat16")
+        if args.fixture and (
+            args.qwen
+            or args.qwen_revision
+            or args.scicom
+            or args.scicom_revision
+            or args.nemo
+            or args.postprocessing
+            or dtype != "float32"
+        ):
+            raise ContractError("fixture inference uses synthetic float32 models")
+        if not args.fixture and not all(
+            (args.qwen, args.qwen_revision, args.scicom, args.scicom_revision, args.nemo)
+        ):
+            raise ContractError("provide pinned local Qwen, Scicom and NeMo checkpoints")
+        runtime = Runtime(
+            device,
+            dtype,
+            args.fixture,
+            args.qwen,
+            args.qwen_revision or "",
+            args.scicom,
+            args.scicom_revision or "",
+            args.nemo,
+            args.postprocessing,
+        )
+        episodes = {episode.episode_id: episode for episode in load_manifest(args.manifest)}
+
+        def audio(episode_id: str) -> Path:
+            root = args.audio_root.resolve()
+            path = (root / episodes[episode_id].audio_path).resolve()
+            if not path.is_relative_to(root):
+                raise ContractError("audio path escapes the root")
+            return path
+
+        if args.command == "infer-episode":
+            if args.episode_id not in episodes:
+                raise ContractError(f"manifest has no episode {args.episode_id}")
+            condition = Condition(
+                "shared" if args.checkpoint else "modular",
+                args.checkpoint,
+                args.threshold,
+                args.checkpoint is not None and not args.fifo_only,
+            )
+            result = run_episode(
+                episodes[args.episode_id],
+                audio(args.episode_id),
+                args.destination,
+                runtime,
+                condition,
+            )
+        else:
+            matrix = json.loads(args.config.read_text(encoding="utf-8"))
+            if not isinstance(matrix, dict) or not isinstance(matrix.get("variants"), dict):
+                raise ContractError("matrix config requires a variants object")
+            variants = matrix["variants"]
+            if (
+                set(variants) != {"block14", "block24", "weighted"}
+                or matrix.get("selected") not in variants
+            ):
+                raise ContractError("provide all three variants and the dev-selected variant")
+            conditions = []
+            for name, item in sorted(variants.items()):
+                if not isinstance(item, dict):
+                    raise ContractError(f"invalid variant definition: {name}")
+                conditions.append(
+                    Condition(
+                        name,
+                        _condition_path(args.config, item["checkpoint"]),
+                        float(item["threshold"]),
+                        True,
+                    )
+                )
+            selected = next(item for item in conditions if item.name == matrix["selected"])
+            conditions.extend(
+                (
+                    Condition("selected-fifo", selected.checkpoint, selected.threshold, False),
+                    Condition("modular", None, float(matrix["modular_threshold"]), False),
+                )
+            )
+            ids = matrix.get("episode_ids")
+            if (
+                not isinstance(ids, list)
+                or not ids
+                or not all(isinstance(ep, str) and ep in episodes for ep in ids)
+            ):
+                raise ContractError("matrix episode_ids must be a nonempty list from the manifest")
+            if len(ids) != len(set(ids)):
+                raise ContractError("matrix episode_ids must be unique")
+            test_ids = {ep.episode_id for ep in episodes.values() if ep.split == "test"}
+            if not args.fixture and set(ids) & test_ids and (set(ids) != test_ids or len(ids) != 6):
+                raise ContractError("a test matrix must cover all six locked test episodes")
+            warmup = args.warmup
+            if (not args.fixture and not warmup) or (
+                warmup
+                and (warmup not in episodes or warmup in ids or episodes[warmup].split == "test")
+            ):
+                raise ContractError("provide a non-test warm-up episode outside the matrix")
+            result = run_matrix(
+                [(episodes[id_], audio(id_)) for id_ in ids],
+                conditions,
+                args.destination,
+                runtime,
+                repeats=args.repeats,
+                warmup=(episodes[warmup], audio(warmup)) if warmup else None,
+                selected=selected.name,
+            )
+            write_json(args.destination / "frozen_config.json", matrix)
+        print(json.dumps(result, indent=2, allow_nan=False))
+    except (OSError, ValueError, RuntimeError, ImportError, KeyError) as exc:
+        print(f"{args.command}: {exc}", file=sys.stderr)
         return 1
     return 0

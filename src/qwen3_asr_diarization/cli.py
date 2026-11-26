@@ -22,7 +22,11 @@ from qwen3_asr_diarization.contracts import (
     load_words,
     validate_run_metadata,
 )
-from qwen3_asr_diarization.experiment_cli import add_experiment_commands, run_training_command
+from qwen3_asr_diarization.experiment_cli import (
+    add_experiment_commands,
+    run_inference_command,
+    run_training_command,
+)
 from qwen3_asr_diarization.grid import training_windows
 from qwen3_asr_diarization.ingest import audit_split, ingest_audio
 from qwen3_asr_diarization.scoring import score_corpus
@@ -198,6 +202,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command in {"infer-episode", "run-matrix"}:
+        return run_inference_command(args)
     if args.command == "train-head":
         return run_training_command(args)
     if args.command == "teacher-draft":

@@ -32,7 +32,7 @@ def main() -> None:
                 and function.name in {"load_qwen", "load_scicom", "load_nemo"}
                 for statement in function.body
             )
-        if path.name in {"shared_head.py", "training.py"} and path.parent == PACKAGE:
+        if path.name in {"shared_head.py", "training.py", "runner.py"} and path.parent == PACKAGE:
             # This optional Torch leaf is loaded by the training/inference entry points only.
             allowed.update(tree.body)
             for function in tree.body:
