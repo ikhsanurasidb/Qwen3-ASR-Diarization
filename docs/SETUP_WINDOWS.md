@@ -112,6 +112,9 @@ cd Qwen3-ASR-Diarization
 
 Ikuti prasyarat Ubuntu, pemilihan wheel, pemasangan `.[teacher,gpu,head,web,scoring]`,
 unduhan snapshot lokal, dan pemeriksaan kernel pada [panduan Linux](SETUP_LINUX.md#3-workstation-gpu).
+Bangun frontend di WSL dengan `npm --prefix annotation-web ci` lalu
+`npm --prefix annotation-web run build`.
+
 Pilih wheel **Linux** untuk venv di WSL2. Lakukan H03 sebelum training.
 Simpan `packages-gpu.txt`, `gpu-info.txt`, dan hash model bersama run.
 
