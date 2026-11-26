@@ -75,6 +75,20 @@ class AlignedWord:
     failure: str | None = None
 
 
+def _word_timing(
+    block: AudioBlock, word: str, start: Any, end: Any, *, tolerance: float = 0.0005
+) -> AlignedWord:
+    if (
+        type(start) in (int, float)
+        and type(end) in (int, float)
+        and 0 <= start < min(end, block.duration_s)
+        and end <= block.duration_s + tolerance
+    ):
+        offset = block.offset_sample / SAMPLE_RATE
+        return AlignedWord(word, offset + start, offset + min(end, block.duration_s))
+    return AlignedWord(word, None, None, "invalid-alignment-range")
+
+
 @dataclass(frozen=True)
 class SpeakerTurn:
     start_s: float
@@ -240,22 +254,52 @@ class ScicomAligner:
         ):
             reason = str(rows) if isinstance(rows, Exception) else "alignment-word-mismatch"
             return [AlignedWord(word, None, None, reason) for word in words]
-        result = []
-        offset = block.offset_sample / SAMPLE_RATE
-        for word, row in zip(words, rows, strict=True):
-            start, end = row.get("start"), row.get("end")
-            if (
-                type(start) in (int, float)
-                and type(end) in (int, float)
-                and 0 <= start < min(end, block.duration_s)
-                and end <= block.duration_s + 0.0005
-            ):
-                result.append(
-                    AlignedWord(word, offset + start, offset + min(end, block.duration_s))
+        return [
+            _word_timing(block, word, row.get("start"), row.get("end"))
+            for word, row in zip(words, rows, strict=True)
+        ]
+
+
+class QwenForcedAligner:
+    """Project Qwen timestamp units back onto the original whitespace-delimited words."""
+
+    def __init__(
+        self, runtime: Any, revision: str, prepare_waveform: Callable[[Sequence[float]], Any]
+    ) -> None:
+        self.runtime = runtime
+        self.revision = revision
+        self.prepare_waveform = prepare_waveform
+
+    def align(self, block: AudioBlock, text: str) -> list[AlignedWord]:
+        words = text.split()
+        tokenize = self.runtime.aligner_processor.tokenize_space_lang
+        groups = [tokenize(word) for word in words]
+        expected = [unit for group in groups for unit in group]
+        if not expected:
+            return [AlignedWord(word, None, None, "empty-alignment-token") for word in words]
+
+        # Indonesian uses the SDK's generic space tokenizer. This language is experimental.
+        results = self.runtime.align(
+            audio=(self.prepare_waveform(block.samples), SAMPLE_RATE),
+            text=text,
+            language="Indonesian",
+        )
+        if len(results) != 1 or [item.text for item in results[0]] != expected:
+            return [AlignedWord(word, None, None, "alignment-word-mismatch") for word in words]
+        items = iter(results[0])
+        tolerance = self.runtime.timestamp_segment_time / 1000 + 0.0005
+        aligned = []
+        for word, group in zip(words, groups, strict=True):
+            if not group:
+                aligned.append(AlignedWord(word, None, None, "empty-alignment-token"))
+                continue
+            units = [next(items) for _ in group]
+            aligned.append(
+                _word_timing(
+                    block, word, units[0].start_time, units[-1].end_time, tolerance=tolerance
                 )
-            else:
-                result.append(AlignedWord(word, None, None, "invalid-alignment-range"))
-        return result
+            )
+        return aligned
 
 
 class NemoSortformer:

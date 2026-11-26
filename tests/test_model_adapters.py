@@ -10,6 +10,7 @@ from qwen3_asr_diarization.grid import FRAME_SAMPLES
 from qwen3_asr_diarization.model_adapters import (
     AudioBlock,
     NemoSortformer,
+    QwenForcedAligner,
     QwenTransformers,
     ScicomAligner,
 )
@@ -61,6 +62,33 @@ class Processor:
 
 
 class AdapterTests(unittest.TestCase):
+    def test_qwen_alignment_preserves_original_words_and_episode_offsets(self) -> None:
+        def tokenize(text):
+            return [part for token in text.split() if (part := token.strip(",!"))]
+
+        def align(*, audio, text, language):
+            self.assertEqual(audio[1], 16000)
+            self.assertEqual(text, "Iya, ! betul!")
+            self.assertEqual(language, "Indonesian")
+            return [
+                [
+                    SimpleNamespace(text="Iya", start_time=0.08, end_time=0.24),
+                    SimpleNamespace(text="betul", start_time=0.4, end_time=1.04),
+                ]
+            ]
+
+        runtime = SimpleNamespace(
+            aligner_processor=SimpleNamespace(tokenize_space_lang=tokenize),
+            timestamp_segment_time=80,
+            align=align,
+        )
+        adapter = QwenForcedAligner(runtime, "fixture", list)
+        words = adapter.align(AudioBlock(30 * 16000, [0.0] * 16000), "Iya, ! betul!")
+        self.assertEqual([word.text for word in words], ["Iya,", "!", "betul!"])
+        self.assertEqual((words[0].start_s, words[0].end_s), (30.08, 30.24))
+        self.assertEqual(words[1].failure, "empty-alignment-token")
+        self.assertEqual((words[2].start_s, words[2].end_s), (30.4, 31.0))
+
     def test_sortformer_fills_only_a_missing_partial_frame(self) -> None:
         tensor = MagicMock(shape=(1, 4))
         tensor.__getitem__.return_value.detach.return_value.cpu.return_value.tolist.return_value = [

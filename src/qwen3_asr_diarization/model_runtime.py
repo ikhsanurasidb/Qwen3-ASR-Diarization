@@ -4,7 +4,12 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
 from qwen3_asr_diarization.contracts import ContractError, sha256_file
-from qwen3_asr_diarization.model_adapters import NemoSortformer, QwenTransformers, ScicomAligner
+from qwen3_asr_diarization.model_adapters import (
+    NemoSortformer,
+    QwenForcedAligner,
+    QwenTransformers,
+    ScicomAligner,
+)
 
 SORTFORMER_FRAMES = {
     "chunk_len": 340,
@@ -13,6 +18,7 @@ SORTFORMER_FRAMES = {
     "spkcache_update_period": 300,
     "spkcache_len": 188,
 }
+QWEN_ALIGNER_REVISION = "c7cbfc2048c462b0d63a45797104fc9db3ad62b7"
 
 
 def load_qwen(path: Path, revision: str, device: str, dtype: str) -> QwenTransformers:
@@ -56,6 +62,24 @@ def load_scicom(path: Path, revision: str, device: str, dtype: str) -> ScicomAli
     return ScicomAligner(
         runtime,
         f"{revision};align.py-sha256={sha256_file(source)}",
+        lambda samples: numpy.asarray(samples, dtype=numpy.float32),
+    )
+
+
+def load_qwen_aligner(path: Path, revision: str, device: str, dtype: str) -> QwenForcedAligner:
+    import numpy
+    import torch
+    from qwen_asr import Qwen3ForcedAligner
+
+    runtime = Qwen3ForcedAligner.from_pretrained(
+        str(path.resolve(strict=True)),
+        device_map=device,
+        dtype=getattr(torch, dtype),
+        local_files_only=True,
+    )
+    return QwenForcedAligner(
+        runtime,
+        f"Qwen3-ForcedAligner-0.6B@{revision}",
         lambda samples: numpy.asarray(samples, dtype=numpy.float32),
     )
 

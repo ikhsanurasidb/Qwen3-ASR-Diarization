@@ -3,6 +3,8 @@
 import argparse
 import json
 import sys
+from collections.abc import Callable
+from functools import partial
 from importlib.metadata import version
 from pathlib import Path
 
@@ -12,10 +14,12 @@ from qwen3_asr_diarization.contracts import (
     sha256_file,
     validate_episode_audio,
 )
+from qwen3_asr_diarization.model_adapters import Aligner
 from qwen3_asr_diarization.model_runtime import (
     SORTFORMER_FRAMES,
     load_nemo,
     load_qwen,
+    load_qwen_aligner,
     load_scicom,
 )
 from qwen3_asr_diarization.teacher import FixtureTeacher, write_teacher_draft
@@ -34,6 +38,9 @@ def add_teacher_command(commands: argparse._SubParsersAction) -> None:
     parser.add_argument("--qwen-revision")
     parser.add_argument("--scicom", type=Path)
     parser.add_argument("--scicom-revision")
+    parser.add_argument("--aligner", choices=("scicom", "qwen3"), default="scicom")
+    parser.add_argument("--qwen-aligner", type=Path)
+    parser.add_argument("--qwen-aligner-revision")
     parser.add_argument("--nemo", type=Path)
     parser.add_argument("--postprocessing", type=Path)
     parser.add_argument("--device", default="cuda:0")
@@ -79,24 +86,37 @@ def run_teacher_command(args: argparse.Namespace) -> int:
                 report_stage=report_stage,
             )
         else:
-            if not all(
-                (args.qwen, args.qwen_revision, args.scicom, args.scicom_revision, args.nemo)
-            ):
-                raise ContractError(
-                    "provide --qwen, --qwen-revision, --scicom, --scicom-revision and --nemo"
+            if not all((args.qwen, args.qwen_revision, args.nemo)):
+                raise ContractError("provide --qwen, --qwen-revision and --nemo")
+            if not args.qwen.is_dir() or not args.nemo.is_file():
+                raise ContractError("Qwen must be a local snapshot directory and NeMo a .nemo file")
+            aligner: Callable[[], Aligner]
+            if args.aligner == "qwen3":
+                if not args.qwen_aligner or not args.qwen_aligner_revision:
+                    raise ContractError("provide --qwen-aligner and --qwen-aligner-revision")
+                if not args.qwen_aligner.is_dir():
+                    raise ContractError("Qwen3 aligner must be a local snapshot directory")
+                aligner = partial(
+                    load_qwen_aligner,
+                    args.qwen_aligner,
+                    args.qwen_aligner_revision,
+                    args.device,
+                    args.dtype,
                 )
-            if not args.qwen.is_dir() or not args.scicom.is_dir() or not args.nemo.is_file():
-                raise ContractError(
-                    "Qwen/Scicom must be local snapshot directories and NeMo a .nemo file"
+            else:
+                if not args.scicom or not args.scicom_revision:
+                    raise ContractError("provide --scicom and --scicom-revision")
+                if not args.scicom.is_dir():
+                    raise ContractError("Scicom must be a local snapshot directory")
+                aligner = partial(
+                    load_scicom, args.scicom, args.scicom_revision, args.device, args.dtype
                 )
             write_teacher_draft(
                 episode,
                 wav,
                 args.destination,
                 asr=lambda: load_qwen(args.qwen, args.qwen_revision, args.device, args.dtype),
-                aligner=lambda: load_scicom(
-                    args.scicom, args.scicom_revision, args.device, args.dtype
-                ),
+                aligner=aligner,
                 diarizer=lambda: load_nemo(args.nemo, args.device, args.postprocessing),
                 report_stage=report_stage,
                 configuration={
@@ -114,7 +134,8 @@ def run_teacher_command(args: argparse.Namespace) -> int:
                     },
                     "audio_block_seconds": 30,
                     "asr_language": "Indonesian",
-                    "aligner_language": "id",
+                    "aligner_backend": args.aligner,
+                    "aligner_language": "Indonesian" if args.aligner == "qwen3" else "id",
                 },
             )
     except ImportError as exc:
