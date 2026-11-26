@@ -15,6 +15,7 @@ web = ["fastapi>=0.115", "starlette>=0.40", "uvicorn>=0.30"]
 annotation = ["soundfile>=0.12", "numpy>=1.26"]
 teacher = ["qwen-asr", "soundfile>=0.12"]
 gpu = ["torch", "torchaudio", "transformers", "nemo_toolkit[asr]"]
+head = ["torch", "numpy"]
 scoring = ["pyannote.metrics", "meeteval"]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
 

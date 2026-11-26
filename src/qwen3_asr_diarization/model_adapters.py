@@ -32,21 +32,27 @@ class AudioBlock:
         return len(self.samples) / SAMPLE_RATE
 
 
-def wav_blocks(path: Path, block_samples: int = MAX_BLOCK_SAMPLES) -> Iterator[AudioBlock]:
+def wav_blocks(
+    path: Path, block_samples: int = MAX_BLOCK_SAMPLES, *, start: int = 0, end: int | None = None
+) -> Iterator[AudioBlock]:
     if not 0 < block_samples <= MAX_BLOCK_SAMPLES:
         raise ContractError("block size must be at most 30 seconds at 16 kHz")
     with wave.open(str(path), "rb") as wav:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (SAMPLE_RATE, 1, 2):
             raise ContractError("model input must be PCM16 mono WAV at 16 kHz")
-        offset = 0
-        while raw := wav.readframes(block_samples):
+        limit = wav.getnframes() if end is None else end
+        if not 0 <= start < limit <= wav.getnframes() or start % block_samples:
+            raise ContractError("WAV range must start on a block boundary and end within audio")
+        wav.setpos(start)
+        offset = start
+        while offset < limit and (raw := wav.readframes(min(block_samples, limit - offset))):
             pcm = array("h", raw)
             if sys.byteorder == "big":
                 pcm.byteswap()
             samples = array("f", (sample / 32768 for sample in pcm))
             yield AudioBlock(offset, samples)
             offset += len(samples)
-        if offset != wav.getnframes():
+        if offset != limit:
             raise ContractError("WAV ended before its declared sample count")
 
 

@@ -22,6 +22,7 @@ from qwen3_asr_diarization.contracts import (
     load_words,
     validate_run_metadata,
 )
+from qwen3_asr_diarization.experiment_cli import add_experiment_commands, run_training_command
 from qwen3_asr_diarization.grid import training_windows
 from qwen3_asr_diarization.ingest import audit_split, ingest_audio
 from qwen3_asr_diarization.scoring import score_corpus
@@ -62,9 +63,9 @@ def _doctor(check_gpu: bool) -> int:
         if not torch.cuda.is_available():
             return 1
         probe = torch.randn((32, 32), device="cuda")
-        result = (probe @ probe.T).mean().item()
+        cuda_result = (probe @ probe.T).mean().item()
         print(f"CUDA device: {torch.cuda.get_device_name()}")
-        print(f"CUDA operation: passed ({result:.6f})")
+        print(f"CUDA operation: passed ({cuda_result:.6f})")
 
     return int(failed)
 
@@ -129,6 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     add_annotation_commands(commands)
     add_teacher_command(commands)
+    add_experiment_commands(commands)
     scorer = commands.add_parser("score", help="Score paired episode exports.")
     scorer.add_argument(
         "--pair",
@@ -196,6 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command == "train-head":
+        return run_training_command(args)
     if args.command == "teacher-draft":
         return run_teacher_command(args)
     if args.command == "score":

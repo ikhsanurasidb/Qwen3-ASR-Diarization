@@ -108,3 +108,15 @@ dari gradien. Jalur produksi memuat transformer 18 lapis serta classifier
 dan operasi cache dari checkpoint NeMo target. Jalur fixture memakai head
 kecil dan cache sintetis untuk memeriksa aliran state. H03 harus memeriksa
 paritas token Qwen, bentuk tensor asli, serta perilaku updater NeMo.
+
+## Training dan checkpoint (A15)
+
+`train-head` menerima manifest, interval khusus train, dan jalur checkpoint.
+`--updates` adalah jumlah langkah optimizer tambahan dengan `--resume`.
+Akumulasi menggabungkan pembilang BCE dan jumlah slot valid dari semua
+jendela sebelum menormalkan gradien. Qwen dimuat terpisah dalam mode eval
+dan tidak terdaftar pada optimizer. Jalur ini mengekstrak fitur di tempat.
+Checkpoint mencatat varian, hash manifest/label/NeMo, revisi dan dtype Qwen,
+konfigurasi state, optimizer dan RNG. Head fixture menggunakan bobot sintetis
+dan dilabeli sebagai fixture. Pemilihan berdasarkan dev serta pengukuran
+training GPU dilaksanakan di H05.
