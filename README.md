@@ -79,3 +79,9 @@ For frontend development, run the Python server on port 8765 and launch
 Use **Ekspor revisi** to export the saved revision. Supply `--reference PATH`
 to the server to score the export against a reference bundle. The reference
 option requires the `scoring` profile. Review both passes before finalization.
+
+## Full research workflow
+
+See [Linux setup](docs/SETUP_LINUX.md) and
+[Windows and WSL2 setup](docs/SETUP_WINDOWS.md) for CPU smoke runs,
+checkpoint setup, corpus gathering, annotation, training, evaluation and inference.
