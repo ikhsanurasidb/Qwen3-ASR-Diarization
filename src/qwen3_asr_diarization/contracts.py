@@ -28,6 +28,11 @@ class EpisodeRecord:
     sample_rate_hz: int
     channels: int
     audio_sha256: str
+    draft_speaker_slots: tuple[str, ...] = ()
+
+    @property
+    def speaker_slots(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.speaker_map, *self.draft_speaker_slots)))
 
 
 @dataclass(frozen=True)
@@ -130,6 +135,13 @@ def parse_episode_record(value: Any, line_number: int) -> EpisodeRecord:
             f"line {line_number}: 'audio_sha256' must contain 64 hexadecimal characters"
         )
 
+    draft_slots = value.get("draft_speaker_slots", [])
+    if not isinstance(draft_slots, list) or any(
+        not isinstance(slot, str) or not slot.strip() or any(c.isspace() for c in slot)
+        for slot in draft_slots
+    ):
+        raise ContractError(f"line {line_number}: draft_speaker_slots must list local slot IDs")
+
     return EpisodeRecord(
         episode_id=episode_id,
         show_id=show_id,
@@ -141,6 +153,7 @@ def parse_episode_record(value: Any, line_number: int) -> EpisodeRecord:
         sample_rate_hz=sample_rate_hz,
         channels=channels,
         audio_sha256=audio_sha256,
+        draft_speaker_slots=tuple(draft_slots),
     )
 
 
@@ -275,7 +288,9 @@ def load_manifest(
     return records
 
 
-def load_intervals(path: Path, episodes: list[EpisodeRecord]) -> list[IntervalRecord]:
+def load_intervals(
+    path: Path, episodes: list[EpisodeRecord], *, allow_empty: bool = False
+) -> list[IntervalRecord]:
     episode_by_id = {episode.episode_id: episode for episode in episodes}
     records: list[IntervalRecord] = []
     with path.open("r", encoding="utf-8") as intervals_file:
@@ -296,13 +311,13 @@ def load_intervals(path: Path, episodes: list[EpisodeRecord]) -> list[IntervalRe
                 line_number,
                 episode_by_id[episode_id].duration_s,
             )
-            speaker_map = episode_by_id[record.episode_id].speaker_map
-            if record.speaker_id is not None and record.speaker_id not in speaker_map:
+            speaker_slots = episode_by_id[record.episode_id].speaker_slots
+            if record.speaker_id is not None and record.speaker_id not in speaker_slots:
                 raise ContractError(
-                    f"line {line_number}: speaker_id '{record.speaker_id}' is not in episode speaker_map"
+                    f"line {line_number}: speaker_id '{record.speaker_id}' is not in episode speaker slots"
                 )
             records.append(record)
-    if not records:
+    if not records and not allow_empty:
         raise ContractError("interval file contains no records")
     return records
 
@@ -388,7 +403,9 @@ def validate_run_metadata(path: Path) -> dict[str, Any]:
     return value
 
 
-def load_words(path: Path, episodes: list[EpisodeRecord]) -> list[dict[str, Any]]:
+def load_words(
+    path: Path, episodes: list[EpisodeRecord], *, allow_empty: bool = False
+) -> list[dict[str, Any]]:
     episode_by_id = {episode.episode_id: episode for episode in episodes}
     words: list[dict[str, Any]] = []
     seen_word_ids: set[tuple[str, str]] = set()
@@ -446,7 +463,7 @@ def load_words(path: Path, episodes: list[EpisodeRecord]) -> list[dict[str, Any]
                     raise ContractError(f"line {line_number}: invalid word interval")
             slot = value.get("speaker_slot")
             if slot is not None and (
-                not isinstance(slot, str) or slot not in episode_by_id[episode_id].speaker_map
+                not isinstance(slot, str) or slot not in episode_by_id[episode_id].speaker_slots
             ):
                 raise ContractError(f"line {line_number}: unknown speaker_slot '{slot}'")
             provenance = value.get("provenance")
@@ -455,6 +472,6 @@ def load_words(path: Path, episodes: list[EpisodeRecord]) -> list[dict[str, Any]
             ):
                 raise ContractError(f"line {line_number}: unsupported provenance value")
             words.append(value)
-    if not words:
+    if not words and not allow_empty:
         raise ContractError("word file contains no records")
     return words

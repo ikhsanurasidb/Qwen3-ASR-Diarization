@@ -74,7 +74,7 @@ def create_app(
                 key: state["episode"][key]
                 for key in ("episode_id", "sample_rate_hz", "sample_count")
             },
-            "speakers": list(state["episode"]["speaker_map"]),
+            "speakers": list(episode.speaker_slots),
         }
 
     @app.get("/api/audio", response_class=FileResponse)

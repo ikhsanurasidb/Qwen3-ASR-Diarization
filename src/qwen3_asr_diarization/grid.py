@@ -55,7 +55,7 @@ def _merge_activity(
         if interval.episode_id != episode.episode_id or interval.kind == "silence":
             continue
         speaker = interval.speaker_id
-        if speaker is None or speaker not in episode.speaker_map:
+        if speaker is None or speaker not in episode.speaker_slots:
             raise ContractError(f"unknown speaker in episode {episode.episode_id}: {speaker}")
         start = round(interval.start_s * SAMPLE_RATE)
         end = round(interval.end_s * SAMPLE_RATE)

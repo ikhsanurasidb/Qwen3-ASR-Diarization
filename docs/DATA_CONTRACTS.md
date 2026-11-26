@@ -145,3 +145,28 @@ Ekspor satu revisi eksplisit ke direktori baru. Paket memuat RTTM, UEM teks
 dan JSONL, transkrip JSONL, SegLST, kata JSONL dan manifest dengan revisi
 anotasi serta hash WAV. Status finalisasi ada di manifest. Jalur audio tetap
 relatif pada root audio asli.
+
+## Draf teacher offline
+
+Jalankan smoke test CPU dengan fixture bawaan:
+
+```sh
+qwen-diar teacher-draft fixtures/manifest.jsonl E_FIXTURE_001 data/teacher-fixture --audio-root fixtures --fixture
+qwen-diar annotations data/teacher-fixture.sqlite import E_FIXTURE_001 data/teacher-fixture/manifest.jsonl data/teacher-fixture/transcript.jsonl --audio-root fixtures --words data/teacher-fixture/words.jsonl --uem data/teacher-fixture/uem.jsonl
+```
+
+Untuk data riset, gunakan manifest terkunci dari H02 dan jalankan pada
+workstation dengan profil `.[teacher,gpu]`. Siapkan snapshot lokal yang
+ditinjau dan revisi yang cocok untuk Qwen serta Scicom. Berikan checkpoint
+NeMo Streaming Sortformer v2.1 sebagai berkas `.nemo`.
+
+```sh
+qwen-diar teacher-draft data/locked/manifest.jsonl E017 data/drafts/E017 --audio-root data/wav16k --qwen models/qwen-snapshot --qwen-revision QWEN_REVISION --scicom models/scicom-snapshot --scicom-revision SCICOM_REVISION --nemo models/sortformer-v2.1.nemo --device cuda:0 --dtype bfloat16
+```
+
+Perintah menjalankan NeMo sekali per WAV dan ASR/alignment per blok maksimal
+30 detik. Tahap model dimuat berurutan. Paket berisi RTTM, UEM, transkrip,
+kata, probabilitas, keluaran ASR asli per blok, dan metadata versi teacher.
+Kata dengan alignment gagal tetap ada. Slot teacher tambahan disimpan pada
+`draft_speaker_slots` tanpa menambah identitas global. Koreksi slot itu di
+editor sebelum finalisasi gold. Draf CPU hanya menerima WAV sintetis bawaan.

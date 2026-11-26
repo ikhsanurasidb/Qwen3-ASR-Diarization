@@ -25,7 +25,7 @@ def _load_import_turns(
     path: Path, episode: EpisodeRecord, episodes: list[EpisodeRecord]
 ) -> list[IntervalRecord]:
     if path.suffix.lower() != ".rttm":
-        return load_intervals(path, episodes)
+        return load_intervals(path, episodes, allow_empty=True)
     records = []
     with path.open(encoding="utf-8") as source:
         for line_number, line in enumerate(source, 1):
@@ -104,7 +104,7 @@ def run_annotation_command(args: argparse.Namespace) -> int:
             result = store.import_draft(
                 episode,
                 _load_import_turns(args.intervals, episode, episodes),
-                load_words(args.words, episodes) if args.words else (),
+                load_words(args.words, episodes, allow_empty=True) if args.words else (),
                 load_uem(args.uem, episodes) if args.uem else (),
             )
         elif action == "save":

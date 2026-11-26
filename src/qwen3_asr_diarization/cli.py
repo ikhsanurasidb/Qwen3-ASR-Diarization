@@ -25,6 +25,7 @@ from qwen3_asr_diarization.contracts import (
 from qwen3_asr_diarization.grid import training_windows
 from qwen3_asr_diarization.ingest import audit_split, ingest_audio
 from qwen3_asr_diarization.scoring import score_corpus
+from qwen3_asr_diarization.teacher_cli import add_teacher_command, run_teacher_command
 
 
 def _doctor(check_gpu: bool) -> int:
@@ -127,6 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     add_annotation_commands(commands)
+    add_teacher_command(commands)
     scorer = commands.add_parser("score", help="Score paired episode exports.")
     scorer.add_argument(
         "--pair",
@@ -194,6 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command == "teacher-draft":
+        return run_teacher_command(args)
     if args.command == "score":
         try:
             print(

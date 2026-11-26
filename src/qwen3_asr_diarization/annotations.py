@@ -66,7 +66,10 @@ def _validate_draft(body: Record, episode: Record) -> None:
     for turn in turns.values():
         _bounds(turn, length)
         speaker = turn.get("speaker_id")
-        if not isinstance(speaker, str) or speaker not in episode["speaker_map"]:
+        if not isinstance(speaker, str) or speaker not in (
+            *episode["speaker_map"],
+            *episode.get("draft_speaker_slots", []),
+        ):
             raise ContractError(f"unknown speaker: {speaker}")
         if turn.get("kind") not in ("speech", "overlap") or not isinstance(turn.get("text"), str):
             raise ContractError("turn kind must be speech or overlap, with text as a string")
@@ -151,6 +154,11 @@ def _make_draft(
                 or word["alignment_status"] != "aligned"
                 or word.get("needs_review", False),
                 "alignment_status": word["alignment_status"],
+                **(
+                    {"alignment_failure": word["alignment_failure"]}
+                    if word.get("alignment_failure")
+                    else {}
+                ),
             }
         )
         if isinstance(parent, str):
@@ -239,7 +247,9 @@ class AnnotationStore:
         if episode.sample_rate_hz != SAMPLE_RATE or episode.channels != 1:
             raise ContractError("annotations require mono WAV at 16 kHz")
         metadata = {**asdict(episode), "sample_count": _samples(episode.duration_s)}
-        for token in (episode.episode_id, *episode.speaker_map):
+        if not episode.draft_speaker_slots:
+            metadata.pop("draft_speaker_slots")
+        for token in (episode.episode_id, *episode.speaker_slots):
             if any(char.isspace() for char in token) or token.startswith("#"):
                 raise ContractError("episode and speaker IDs must be valid RTTM/UEM tokens")
         body = _make_draft(episode, intervals, words, uem)
@@ -336,6 +346,11 @@ class AnnotationStore:
             _validate_draft(body, current["episode"])
             _preserve_provenance(body, current)
             if finalize:
+                if any(
+                    turn["speaker_id"] not in current["episode"]["speaker_map"]
+                    for turn in body["turns"]
+                ):
+                    raise ContractError("resolve teacher-only speaker slots before finalizing")
                 _check_finalization(body, current["episode"]["sample_count"])
             revision = base_revision + 1
             self._write(db, episode_id, revision, operation_id, request, author, finalize, body)

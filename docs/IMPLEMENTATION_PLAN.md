@@ -13,6 +13,7 @@ Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi
 - **A08 selesai:** editor draf lokal diverifikasi di Chromium dengan fixture overlap dan WAV sintetis 90 menit. Integrasi autosave dan scorer ada di A13.
 - **A09 selesai:** DER/WER/cpWER diverifikasi pada fixture dengan hasil yang diketahui.
 - **A10 siap pilot:** adapter Qwen, Scicom dan Sortformer tersedia. Shape dan alur shared encoder diperiksa dengan backend tiruan; checkpoint GPU menunggu H03.
+- **A12 siap pilot:** draft teacher CPU lolos impor/ekspor editor dan scorer. Eksekusi checkpoint nyata menunggu workstation.
 - **A11 selesai:** kedua metode atribusi dan fallback diverifikasi dengan contoh panduan dan fixture CPU.
 - **Menunggu input peneliti:** H01 inventaris dan izin sumber podcast. Form pengumpulan ada di [HUMAN_DATA_INVENTORY.md](HUMAN_DATA_INVENTORY.md). Kandidat dan status izin harus diberikan atau diverifikasi manusia sebelum audio nyata diproses.
 
