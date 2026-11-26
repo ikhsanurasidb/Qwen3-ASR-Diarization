@@ -93,7 +93,8 @@
     const {drafts, train_count, corpus_count, corpus_problems, missing_models, runs, gpu_busy} = state;
     const labeled = new Set(drafts.map(draft => draft.episode_id)).size;
     $("readiness").textContent = train_count + " episode train dengan WAV · " + labeled
-      + " episode punya draf teacher · " + (corpus_problems.length ? "Korpus belum siap" : corpus_count + " episode siap untuk mode korpus");
+      + " draf teacher siap untuk mode train-only · "
+      + (corpus_problems.length ? "Korpus terkunci H02 belum siap" : corpus_count + " episode siap untuk mode korpus");
     const warnings = [...missing_models.map(name => "Model belum tersedia: " + name), ...corpus_problems];
     $("requirements").hidden = warnings.length === 0;
     $("requirements").replaceChildren(...warnings.map(text => {
