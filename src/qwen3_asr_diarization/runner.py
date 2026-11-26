@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any
 from uuid import uuid4
 
@@ -487,7 +487,15 @@ def run_episode(
                 },
             },
         )
-        path.rename(destination)
+        # Windows may briefly lock newly written files while scanning the bundle.
+        for attempt in range(5):
+            try:
+                path.rename(destination)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32) or attempt == 4:
+                    raise
+                sleep(0.1 * (attempt + 1))
     return {**metrics, **memory, "bundle": str(destination), "run_id": run_id}
 
 
