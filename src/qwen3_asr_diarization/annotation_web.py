@@ -11,12 +11,18 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
-from qwen3_asr_diarization.annotations import AnnotationStore, Record
+from qwen3_asr_diarization.annotations import (
+    AnnotationStore,
+    Record,
+    RevisionConflict,
+    export_revision,
+)
 from qwen3_asr_diarization.contracts import (
     ContractError,
     parse_episode_record,
     validate_episode_audio,
 )
+from qwen3_asr_diarization.scoring import score_corpus
 
 PEAK_BLOCK = 320
 
@@ -37,7 +43,14 @@ def build_peaks(path: Path, digest: str, modified_ns: int, size: int) -> list[fl
 
 
 def create_app(
-    database: Path, audio_root: Path, episode_id: str, static: Path | None = None
+    database: Path,
+    audio_root: Path,
+    episode_id: str,
+    static: Path | None = None,
+    *,
+    export_root: Path | None = None,
+    reference: Path | None = None,
+    author: str = "annotator-local",
 ) -> "FastAPI":
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import FileResponse
@@ -63,10 +76,9 @@ def create_app(
             raise HTTPException(409, "WAV changed; restart with the matching imported audio")
 
     app = FastAPI(title="Local annotation editor")
+    output = export_root or database.parent / f"{database.stem}-exports"
 
-    @app.get("/api/episode")
-    def snapshot() -> Record:
-        state = store.read(episode_id)
+    def browser_state(state: Record) -> Record:
         # The editor needs local speaker slots but not global corpus identity.
         return {
             **state,
@@ -75,7 +87,60 @@ def create_app(
                 for key in ("episode_id", "sample_rate_hz", "sample_count")
             },
             "speakers": list(episode.speaker_slots),
+            "draft_key": f"{database.resolve().as_posix()}:{episode.audio_sha256}:{episode_id}",
+            "scoring_available": reference is not None,
         }
+
+    @app.get("/api/episode")
+    def snapshot() -> Record:
+        return browser_state(store.read(episode_id))
+
+    @app.patch("/api/episode")
+    def save(request: Record) -> Record:
+        revision = request.get("base_revision")
+        operation = request.get("operation_id")
+        finalize = request.get("finalize", False)
+        if (
+            type(revision) is not int
+            or not isinstance(operation, str)
+            or type(finalize) is not bool
+            or not isinstance(request.get("turns"), list)
+            or not isinstance(request.get("words"), list)
+        ):
+            raise HTTPException(422, "invalid save request")
+        check_media()
+        try:
+            state = store.autosave(
+                episode_id,
+                base_revision=revision,
+                operation_id=operation,
+                author=author,
+                turns=request["turns"],
+                words=request["words"],
+                reviewed_ranges=request.get("reviewed_ranges"),
+                finalize=finalize,
+            )
+        except RevisionConflict as exc:
+            raise HTTPException(409, {"current_revision": exc.current_revision}) from exc
+        except (ContractError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return browser_state(state)
+
+    @app.post("/api/export/{revision}")
+    def export(revision: int) -> Record:
+        check_media()
+        try:
+            state = store.read(episode_id, revision)
+            output.mkdir(parents=True, exist_ok=True)
+            destination = output / f"revision-{revision}"
+            if not destination.exists():
+                export_revision(state, destination)
+            result: Record = {"path": str(destination), "revision": revision}
+            if reference:
+                result["scores"] = score_corpus([(reference, destination)])["corpus"]
+            return result
+        except (OSError, ValueError, ImportError) as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/audio", response_class=FileResponse)
     def audio() -> FileResponse:
@@ -102,6 +167,11 @@ def main() -> None:
     parser.add_argument("--audio-root", type=Path, required=True)
     parser.add_argument("--static", type=Path)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--export-root", type=Path)
+    parser.add_argument(
+        "--reference", type=Path, help="Optional reference bundle for scoring exports."
+    )
+    parser.add_argument("--author", default="annotator-local")
     args = parser.parse_args()
     try:
         import uvicorn
@@ -110,7 +180,15 @@ def main() -> None:
     try:
         if not args.database.is_file():
             raise ContractError("import the episode with qwen-diar annotations first")
-        app = create_app(args.database, args.audio_root, args.episode_id, args.static)
+        app = create_app(
+            args.database,
+            args.audio_root,
+            args.episode_id,
+            args.static,
+            export_root=args.export_root,
+            reference=args.reference,
+            author=args.author,
+        )
     except (ContractError, OSError) as exc:
         parser.exit(1, f"annotation web: {exc}\n")
     uvicorn.run(app, host="127.0.0.1", port=args.port)

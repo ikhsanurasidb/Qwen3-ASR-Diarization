@@ -110,3 +110,6 @@ textarea { min-height: 74px; resize: vertical; }
 }
 .time-axis { min-height: 25px; }
 .time-axis div { display: flex; justify-content: space-between; color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.sync-bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .55rem 1rem; padding: .65rem 1rem; margin-bottom: .85rem; }
+.sync-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; font-size: .875rem; }
+.sync-bar p { width: 100%; overflow-wrap: anywhere; }

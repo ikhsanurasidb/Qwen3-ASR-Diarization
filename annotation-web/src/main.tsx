@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { checkWords, timeLabel, type Draft, type Episode, type Turn, type Word } from "./model";
 import { usePlayer } from "./player";
+import { useAutosave } from "./autosave";
 import { Timeline } from "./Timeline";
 import { Transcript } from "./Transcript";
 import "./style.css";
@@ -15,6 +16,28 @@ function App() {
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState("");
   const player = usePlayer();
+  const sync = useAutosave(episode, draft, setDraft);
+  const [reviewed, setReviewed] = useState({ diarization: false, transcript: false });
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState("");
+
+  async function exportSnapshot() {
+    setExporting(true);
+    setExportMessage("");
+    try {
+      const response = await fetch(`/api/export/${sync.revision}`, { method: "POST" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail ?? "Ekspor gagal.");
+      const score = result.scores;
+      setExportMessage(`Ekspor revisi ${result.revision}: ${result.path}` + (score
+        ? ` · DER ${score.der["0.0"].rate ?? "—"} · WER ${score.wer.rate ?? "—"} · cpWER ${score.cpwer.rate ?? "—"}`
+        : ""));
+    } catch (error) {
+      setExportMessage(error instanceof Error ? error.message : "Ekspor gagal.");
+    } finally {
+      setExporting(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -22,8 +45,9 @@ function App() {
       if (!response.ok) throw new Error("Episode gagal dimuat.");
       const state: Episode = await response.json();
       setEpisode(state);
-      setDraft({ turns: state.turns, words: state.words });
-      setSelected(state.turns[0]?.turn_id ?? null);
+      const restored = sync.restore(state);
+      setDraft(restored);
+      setSelected(restored.turns[0]?.turn_id ?? null);
     }).catch(() => {
       if (!controller.signal.aborted) setLoadError("Episode gagal dimuat. Periksa server lokal.");
     });
@@ -179,10 +203,32 @@ function App() {
       <div className="shell heading">
         <div><p className="eyebrow">Qwen3 ASR · Anotasi lokal</p><h1>Editor anotasi podcast</h1></div>
       {episode && <div className="episode"><strong>{episode.episode.episode_id}</strong>
-          <span>Revisi sumber {episode.revision} · Draf sesi</span></div>}
+          <span>Revisi {sync.revision} · {sync.finalized ? "Snapshot final" : "Draf"}</span></div>}
       </div>
     </header>
     <main className="shell">
+      {episode && <section className="panel sync-bar" aria-label="Penyimpanan draf">
+        <div className="sync-controls">
+          <span role="status">{
+            { saved: "Tersimpan", pending: "Menunggu autosave", saving: "Menyimpan…", conflict: "Konflik revisi", error: "Gagal menyimpan" }[sync.status]
+          }</span>
+          {sync.status === "error" && <button onClick={() => void sync.flush()}>Coba lagi</button>}
+          {sync.status === "conflict" && <>
+            <button onClick={() => { if (window.confirm("Ganti draf lokal dengan versi server?")) void sync.reload(false); }}>Muat versi server</button>
+            <button onClick={() => { if (window.confirm("Terapkan draf lokal sebagai revisi baru di atas versi server?")) void sync.reload(true); }}>Terapkan draf lokal</button>
+          </>}
+          <button disabled={sync.status !== "saved" || exporting} onClick={() => void exportSnapshot()}>
+            {episode.scoring_available ? "Ekspor & skor" : "Ekspor revisi"}
+          </button>
+        </div>
+        <div className="sync-controls">
+          <label><input type="checkbox" checked={reviewed.diarization} onChange={e => setReviewed(old => ({ ...old, diarization: e.target.checked }))} /> Diarisasi ditinjau</label>
+          <label><input type="checkbox" checked={reviewed.transcript} onChange={e => setReviewed(old => ({ ...old, transcript: e.target.checked }))} /> Transkrip ditinjau</label>
+          <button disabled={sync.status !== "saved" || sync.finalized || !reviewed.diarization || !reviewed.transcript}
+            onClick={() => void sync.flush(true)}>Finalisasi</button>
+        </div>
+        {(sync.message || exportMessage) && <p className="muted">{sync.message || exportMessage}</p>}
+      </section>}
       {(loadError || player.error) && <p role="alert" className="notice">{loadError || player.error}</p>}
       <section className="panel audio-panel" aria-labelledby="audio-title">
         <div className="section-head"><h2 id="audio-title">Audio &amp; lajur pembicara</h2>

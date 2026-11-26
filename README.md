@@ -75,6 +75,7 @@ min/max envelope calculated from the WAV in bounded chunks.
 
 For frontend development, run the Python server on port 8765 and launch
 `npm --prefix annotation-web run dev` in another terminal. Vite proxies
-`/api` to that port. Edits live in the browser session for this ticket and
-reset on reload. Autosave, pending-draft recovery, and export through the
-browser are part of A13.
+`/api` to that port. The editor autosaves to SQLite and keeps a local copy of pending changes.
+Use **Ekspor revisi** to export the saved revision. Supply `--reference PATH`
+to the server to score the export against a reference bundle. The reference
+option requires the `scoring` profile. Review both passes before finalization.

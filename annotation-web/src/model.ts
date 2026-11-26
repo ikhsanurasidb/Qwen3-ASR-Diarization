@@ -26,6 +26,9 @@ export interface Draft {
 
 export interface Episode extends Draft {
   revision: number;
+  finalized: boolean;
+  draft_key: string;
+  scoring_available: boolean;
   episode: { episode_id: string; sample_rate_hz: number; sample_count: number };
   speakers: string[];
 }
