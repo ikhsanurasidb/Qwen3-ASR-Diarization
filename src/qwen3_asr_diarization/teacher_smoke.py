@@ -70,7 +70,12 @@ class TeacherSmoke:
         self.worker: Thread | None = None
 
     def missing_models(self, aligner: str = "scicom") -> list[str]:
-        paths = [self.qwen / "config.json", self.nemo]
+        if aligner == "sortformer":
+            paths = [self.nemo]
+        elif aligner == "training":
+            paths = [self.qwen / "config.json", self.nemo]
+        else:
+            paths = [self.qwen / "config.json", self.nemo]
         if aligner == "qwen3":
             paths.extend(
                 self.qwen_aligner / filename
@@ -396,7 +401,11 @@ class TeacherSmoke:
                 if draft is None:
                     raise ValueError("Pilih draf teacher yang selesai untuk episode train.")
                 path = self.runs / draft["run_id"] / "draft"
-                manifest, labels = path / "manifest.jsonl", path / "transcript.jsonl"
+                manifest = path / "manifest.jsonl"
+                label_name = (
+                    "labels.jsonl" if (path / "labels.jsonl").is_file() else "transcript.jsonl"
+                )
+                labels = path / label_name
                 title, episode = draft["title"], draft["episode_id"]
             elif mode == "corpus":
                 _, problems = self.corpus_training()

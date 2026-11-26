@@ -105,6 +105,15 @@
     const sources = resume ? runs.filter(run => run.checkpoint_ready).map(run =>
       [run.run_id, run.episode_id + " · " + run.variant + " · " + run.run_id])
       : drafts.map(draft => [draft.run_id, draft.episode_id + " · " + draft.title + " · " + (draft.aligner ?? "scicom") + " · " + draft.run_id]);
+    if (!resume) {
+      const byId = new Map(drafts.map(draft => [draft.run_id, draft]));
+      for (const source of sources) {
+        const draft = byId.get(source[0]);
+        if (draft?.teacher_mode === "sortformer-only") {
+          source[1] = draft.episode_id + " | " + draft.title + " | Sortformer saja | " + draft.run_id;
+        }
+      }
+    }
     const key = JSON.stringify([mode, sources]);
     if (key !== formKey) {
       formKey = key;
