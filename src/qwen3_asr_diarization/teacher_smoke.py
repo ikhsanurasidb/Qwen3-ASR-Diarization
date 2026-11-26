@@ -162,10 +162,18 @@ class TeacherSmoke:
             states, key=lambda item: item["started_at"] or item.get("queued_at", 0), reverse=True
         )
 
-    def start(self, episode: str, aligner: str = "scicom") -> dict[str, Any]:
-        if aligner not in {"scicom", "qwen3"}:
+    def start(
+        self, episode: str, aligner: str = "scicom", teacher_mode: str = "full"
+    ) -> dict[str, Any]:
+        if teacher_mode == "sortformer-only":
+            aligner = "sortformer"
+        elif teacher_mode != "full" or aligner not in {"scicom", "qwen3"}:
             raise ValueError("Pilih aligner Scicom atau Qwen3.")
-        return self.start_run(episode, {"aligner": aligner, "status": "teacher"}, "teacher-smoke")
+        return self.start_run(
+            episode,
+            {"aligner": aligner, "teacher_mode": teacher_mode, "status": "teacher"},
+            "teacher-smoke",
+        )
 
     def checkpoints(self) -> dict[str, Path]:
         return {
@@ -201,7 +209,12 @@ class TeacherSmoke:
     def start_run(self, episode: str, options: dict[str, Any], prefix: str) -> dict[str, Any]:
         with self.lock:
             self.require_idle()
-            if self.missing_models(options["aligner"]):
+            profile = (
+                "sortformer"
+                if options.get("teacher_mode") == "sortformer-only"
+                else options["aligner"]
+            )
+            if self.missing_models(profile):
                 raise ValueError("Snapshot model lokal belum lengkap.")
             item = self.episodes().get(episode)
             if item is None:
@@ -249,8 +262,8 @@ class TeacherSmoke:
 
     def has_draft(self, run: dict[str, Any]) -> bool:
         path = self.runs / run["run_id"] / "draft"
-        return run["status"] == "complete" and all(
-            (path / name).is_file() for name in ("manifest.jsonl", "transcript.jsonl")
+        return run["status"] == "complete" and (path / "manifest.jsonl").is_file() and any(
+            (path / name).is_file() for name in ("labels.jsonl", "transcript.jsonl")
         )
 
     def teacher_queue_summary(
@@ -273,11 +286,18 @@ class TeacherSmoke:
             "retry": len(retry),
         }
 
-    def enqueue_training_drafts(self, aligner: str) -> dict[str, int]:
+    def enqueue_training_drafts(
+        self, aligner: str, teacher_mode: str = "full"
+    ) -> dict[str, int]:
         with self.lock:
             if self.stop.is_set():
                 raise ValueError("Worker GPU sedang dihentikan.")
-            if self.missing_models(aligner):
+            if teacher_mode == "sortformer-only":
+                aligner = "sortformer"
+            elif teacher_mode != "full" or aligner not in {"scicom", "qwen3"}:
+                raise ValueError("Mode teacher tidak dikenal.")
+            profile = "sortformer" if teacher_mode == "sortformer-only" else aligner
+            if self.missing_models(profile):
                 raise ValueError("Snapshot model lokal belum lengkap.")
             episodes = self.episodes()
             existing = {
@@ -298,6 +318,7 @@ class TeacherSmoke:
                             "episode_id": episode,
                             "title": item["title"],
                             "aligner": aligner,
+                            "teacher_mode": teacher_mode,
                             "status": "queued",
                             "queued_at": time.time(),
                             "started_at": None,
@@ -599,6 +620,37 @@ class TeacherSmoke:
         episode = state["episode_id"]
         draft = path / "draft"
         aligner = state["aligner"]
+        if state.get("teacher_mode") == "sortformer-only":
+            latest = self.episodes().get(episode)
+            manifest = load_manifest(path / "manifest.jsonl")
+            if (
+                latest is None
+                or not manifest
+                or manifest[0].audio_sha256 != latest["record"]["audio_sha256"]
+            ):
+                raise ValueError("Episode tidak lagi cocok dengan inventaris train.")
+            if self.missing_models("sortformer"):
+                raise ValueError("Checkpoint Sortformer lokal belum lengkap.")
+            self.command(
+                path,
+                state,
+                [
+                    "teacher-labels",
+                    str(path / "manifest.jsonl"),
+                    episode,
+                    str(draft),
+                    "--nemo",
+                    str(self.nemo),
+                    "--audio-root",
+                    str(self.audio),
+                    "--device",
+                    "cuda:0",
+                    "--stage-report",
+                    str(path / "stages.jsonl"),
+                ],
+                monitor=True,
+            )
+            return
         if state.get("queued_at") is not None:
             latest = self.episodes().get(episode)
             manifest = load_manifest(path / "manifest.jsonl")

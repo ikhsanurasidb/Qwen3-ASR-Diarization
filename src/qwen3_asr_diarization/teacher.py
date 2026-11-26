@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -162,6 +162,108 @@ def write_teacher_draft(
             (bundle / filename).write_text(
                 json.dumps(contents, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
             )
+
+
+def write_diarization_labels(
+    episode: EpisodeRecord,
+    wav: Path,
+    destination: Path,
+    *,
+    diarizer: Callable[[], Diarizer],
+    configuration: dict[str, Any],
+    report_stage: Callable[[str, float | None], None] | None = None,
+) -> None:
+    """Write Sortformer intervals in the training label format, without ASR or alignment."""
+    if destination.exists():
+        raise ContractError(f"output directory already exists: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    sample_count = round(episode.duration_s * SAMPLE_RATE)
+    started = perf_counter()
+    if report_stage is not None:
+        report_stage("diarization", None)
+    diar_revision, diar = _diarize(wav, sample_count, diarizer)
+    diarization_seconds = perf_counter() - started
+    if report_stage is not None:
+        report_stage("diarization", diarization_seconds)
+    if not diar.turns:
+        raise ContractError("Sortformer returned no speech turns; no training labels were written")
+    if any(
+        not (0 <= turn.start_s < turn.end_s <= episode.duration_s)
+        or not turn.speaker_slot
+        or any(char.isspace() for char in turn.speaker_slot)
+        for turn in diar.turns
+    ):
+        raise ContractError("Sortformer returned an invalid speaker interval")
+
+    speaker_slots = tuple(sorted({turn.speaker_slot for turn in diar.turns}))
+    draft_episode = replace(
+        episode,
+        draft_speaker_slots=tuple(
+            slot for slot in speaker_slots if slot not in episode.speaker_map
+        ),
+    )
+    intervals = [
+        {
+            "episode_id": episode.episode_id,
+            "turn_id": f"sortformer-{index}",
+            "start_s": turn.start_s,
+            "end_s": turn.end_s,
+            "speaker_id": turn.speaker_slot,
+            "kind": "speech",
+            "timing_source": "teacher",
+            "provenance": "teacher",
+        }
+        for index, turn in enumerate(diar.turns, start=1)
+    ]
+    metadata = {
+        "schema_version": 1,
+        "status": "training-labels",
+        "mode": "sortformer-only",
+        "episode_id": episode.episode_id,
+        "audio_sha256": episode.audio_sha256,
+        "split": episode.split,
+        "models": {"asr": None, "aligner": None, "diarizer": diar_revision},
+        "configuration": configuration,
+        "stage_seconds": {"diarization": diarization_seconds},
+    }
+    with TemporaryDirectory(prefix=".teacher-labels-", dir=destination.parent) as temporary:
+        staged = Path(temporary) / "draft"
+        staged.mkdir()
+        manifest_line = json.dumps(asdict(draft_episode), ensure_ascii=False, allow_nan=False) + "\n"
+        labels = "".join(
+            json.dumps(interval, ensure_ascii=False, allow_nan=False) + "\n"
+            for interval in intervals
+        )
+        (staged / "manifest.jsonl").write_text(manifest_line, encoding="utf-8")
+        (staged / "labels.jsonl").write_text(labels, encoding="utf-8")
+        # Keep the established teacher-draft training path usable by older dashboard code.
+        (staged / "transcript.jsonl").write_text(labels, encoding="utf-8")
+        (staged / "diar.rttm").write_text(
+            "".join(
+                f"SPEAKER {episode.episode_id} 1 {turn.start_s:.8f} "
+                f"{turn.end_s - turn.start_s:.8f} <NA> <NA> {turn.speaker_slot} <NA> <NA>\n"
+                for turn in diar.turns
+            ),
+            encoding="utf-8",
+        )
+        (staged / "teacher_metadata.json").write_text(
+            json.dumps(metadata, ensure_ascii=False, allow_nan=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        (staged / "speaker_probabilities.json").write_text(
+            json.dumps(
+                {
+                    "frame_ms": 80,
+                    "slots": ["SPK0", "SPK1", "SPK2", "SPK3"],
+                    "frames": diar.probabilities,
+                },
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        staged.rename(destination)
 
 
 class FixtureTeacher:

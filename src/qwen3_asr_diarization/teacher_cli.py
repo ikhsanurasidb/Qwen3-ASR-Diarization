@@ -22,7 +22,11 @@ from qwen3_asr_diarization.model_runtime import (
     load_qwen_aligner,
     load_scicom,
 )
-from qwen3_asr_diarization.teacher import FixtureTeacher, write_teacher_draft
+from qwen3_asr_diarization.teacher import (
+    FixtureTeacher,
+    write_diarization_labels,
+    write_teacher_draft,
+)
 
 
 def add_teacher_command(commands: argparse._SubParsersAction) -> None:
@@ -46,6 +50,20 @@ def add_teacher_command(commands: argparse._SubParsersAction) -> None:
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--dtype", choices=("float32", "float16", "bfloat16"), default="bfloat16")
     parser.add_argument(
+        "--stage-report", type=Path, help="Write stage start and finish events to JSONL."
+    )
+
+    labels = commands.add_parser(
+        "teacher-labels", help="Generate Sortformer diarization labels without ASR or alignment."
+    )
+    labels.add_argument("manifest", type=Path)
+    labels.add_argument("episode_id")
+    labels.add_argument("destination", type=Path)
+    labels.add_argument("--audio-root", type=Path, required=True)
+    labels.add_argument("--nemo", type=Path, required=True)
+    labels.add_argument("--postprocessing", type=Path)
+    labels.add_argument("--device", default="cuda:0")
+    labels.add_argument(
         "--stage-report", type=Path, help="Write stage start and finish events to JSONL."
     )
 
@@ -146,6 +164,59 @@ def run_teacher_command(args: argparse.Namespace) -> int:
         return 1
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"teacher-draft: {exc}", file=sys.stderr)
+        return 1
+    print(args.destination)
+    return 0
+
+
+def run_teacher_labels_command(args: argparse.Namespace) -> int:
+    try:
+        episode = next(
+            (ep for ep in load_manifest(args.manifest) if ep.episode_id == args.episode_id), None
+        )
+        if episode is None:
+            raise ContractError(f"unknown episode: {args.episode_id}")
+        frames, width = validate_episode_audio(episode, args.audio_root)
+        if width != 2 or frames != round(episode.duration_s * episode.sample_rate_hz):
+            raise ContractError("teacher requires PCM16 audio with exact sample count")
+        if not args.nemo.is_file():
+            raise ContractError("NeMo Sortformer must be a local .nemo file")
+        wav = (args.audio_root / episode.audio_path).resolve()
+        stage_report: Path | None = args.stage_report
+
+        def report_stage(name: str, seconds: float | None) -> None:
+            if stage_report is None:
+                return
+            event = {"stage": name, "duration_s": seconds}
+            with stage_report.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event) + "\n")
+
+        if stage_report is not None:
+            stage_report.touch(exist_ok=False)
+        write_diarization_labels(
+            episode,
+            wav,
+            args.destination,
+            diarizer=lambda: load_nemo(args.nemo, args.device, args.postprocessing),
+            configuration={
+                "mode": "sortformer-only",
+                "device": args.device,
+                "sortformer_frames": SORTFORMER_FRAMES,
+                "postprocessing_sha256": sha256_file(args.postprocessing)
+                if args.postprocessing
+                else None,
+                "manifest_sha256": sha256_file(args.manifest),
+            },
+            report_stage=report_stage,
+        )
+    except ImportError as exc:
+        print(
+            f'Install the model profiles ".[teacher,gpu]" on the workstation: {exc}',
+            file=sys.stderr,
+        )
+        return 1
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"teacher-labels: {exc}", file=sys.stderr)
         return 1
     print(args.destination)
     return 0

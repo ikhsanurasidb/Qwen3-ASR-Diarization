@@ -155,6 +155,7 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
             "queue": teacher.teacher_queue_summary(episodes, runs),
             "gpu_busy": gpu_busy(),
             "missing_models": teacher.missing_models(),
+            "sortformer_missing_models": teacher.missing_models("sortformer"),
             "aligner_missing_models": {
                 name: teacher.missing_models(name) for name in ("scicom", "qwen3")
             },
@@ -165,24 +166,26 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     def start_teacher(
         episode_id: str,
         aligner: Literal["scicom", "qwen3"] = "scicom",
+        mode: Literal["full", "sortformer-only"] = "full",
         x_ingest_ui: str | None = Header(None),
     ) -> dict[str, Any]:
         if x_ingest_ui != "1":
             raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
         try:
-            return teacher.start(episode_id, aligner)
+            return teacher.start(episode_id, aligner, mode)
         except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/teacher/queue")
     def queue_teacher(
         aligner: Literal["scicom", "qwen3"] = "scicom",
+        mode: Literal["full", "sortformer-only"] = "full",
         x_ingest_ui: str | None = Header(None),
     ) -> dict[str, int]:
         if x_ingest_ui != "1":
             raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
         try:
-            return teacher.enqueue_training_drafts(aligner)
+            return teacher.enqueue_training_drafts(aligner, mode)
         except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc
 

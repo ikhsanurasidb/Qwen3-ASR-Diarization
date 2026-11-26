@@ -30,7 +30,11 @@ from qwen3_asr_diarization.experiment_cli import (
 from qwen3_asr_diarization.grid import training_windows
 from qwen3_asr_diarization.ingest import audit_split, ingest_audio
 from qwen3_asr_diarization.scoring import score_corpus
-from qwen3_asr_diarization.teacher_cli import add_teacher_command, run_teacher_command
+from qwen3_asr_diarization.teacher_cli import (
+    add_teacher_command,
+    run_teacher_command,
+    run_teacher_labels_command,
+)
 
 
 def _doctor(check_gpu: bool, gpu_device: str = "cuda:0", gpu_dtype: str = "float32") -> int:
@@ -224,6 +228,8 @@ def main() -> int:
         return run_training_command(args)
     if args.command == "teacher-draft":
         return run_teacher_command(args)
+    if args.command == "teacher-labels":
+        return run_teacher_labels_command(args)
     if args.command == "score":
         try:
             print(
