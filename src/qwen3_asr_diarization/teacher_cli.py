@@ -1,6 +1,7 @@
 """Command line for producing offline teacher drafts."""
 
 import argparse
+import json
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -37,6 +38,9 @@ def add_teacher_command(commands: argparse._SubParsersAction) -> None:
     parser.add_argument("--postprocessing", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--dtype", choices=("float32", "float16", "bfloat16"), default="bfloat16")
+    parser.add_argument(
+        "--stage-report", type=Path, help="Write stage start and finish events to JSONL."
+    )
 
 
 def run_teacher_command(args: argparse.Namespace) -> int:
@@ -50,6 +54,17 @@ def run_teacher_command(args: argparse.Namespace) -> int:
         if width != 2 or frames != round(episode.duration_s * episode.sample_rate_hz):
             raise ContractError("teacher requires PCM16 audio with exact sample count")
         wav = (args.audio_root / episode.audio_path).resolve()
+        stage_report: Path | None = args.stage_report
+
+        def report_stage(name: str, seconds: float | None) -> None:
+            if stage_report is None:
+                return
+            event = {"stage": name, "duration_s": seconds}
+            with stage_report.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event) + "\n")
+
+        if stage_report is not None:
+            stage_report.touch(exist_ok=False)
         if args.fixture:
             if episode.audio_sha256 != FixtureTeacher.audio_hash:
                 raise ContractError("--fixture only accepts the bundled synthetic audio")
@@ -61,6 +76,7 @@ def run_teacher_command(args: argparse.Namespace) -> int:
                 aligner=FixtureTeacher,
                 diarizer=FixtureTeacher,
                 configuration={"mode": "fixture"},
+                report_stage=report_stage,
             )
         else:
             if not all(
@@ -82,6 +98,7 @@ def run_teacher_command(args: argparse.Namespace) -> int:
                     args.scicom, args.scicom_revision, args.device, args.dtype
                 ),
                 diarizer=lambda: load_nemo(args.nemo, args.device, args.postprocessing),
+                report_stage=report_stage,
                 configuration={
                     "mode": "models",
                     "device": args.device,

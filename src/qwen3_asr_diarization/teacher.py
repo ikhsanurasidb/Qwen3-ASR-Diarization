@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from typing import Any
 
 from qwen3_asr_diarization.annotations import AnnotationStore, export_revision
@@ -94,13 +95,30 @@ def write_teacher_draft(
     aligner: Callable[[], Aligner],
     diarizer: Callable[[], Diarizer],
     configuration: dict[str, Any],
+    report_stage: Callable[[str, float | None], None] | None = None,
 ) -> None:
     """Generate an A07-compatible draft. Publish it only after every stage succeeds."""
     sample_count = round(episode.duration_s * SAMPLE_RATE)
+    stage_seconds: dict[str, float] = {}
+
+    @contextmanager
+    def stage(name: str) -> Iterator[None]:
+        if report_stage is not None:
+            report_stage(name, None)
+        started = perf_counter()
+        yield
+        elapsed = perf_counter() - started
+        stage_seconds[name] = elapsed
+        if report_stage is not None:
+            report_stage(name, elapsed)
+
     with _publication(destination) as temporary:
-        diar_revision, diar = _diarize(wav, sample_count, diarizer)
-        asr_revision, blocks = _transcribe(wav, asr)
-        align_revision, words = _align(wav, blocks, aligner, episode.episode_id)
+        with stage("diarization"):
+            diar_revision, diar = _diarize(wav, sample_count, diarizer)
+        with stage("asr"):
+            asr_revision, blocks = _transcribe(wav, asr)
+        with stage("alignment"):
+            align_revision, words = _align(wav, blocks, aligner, episode.episode_id)
         slots = sorted({turn.speaker_slot for turn in diar.turns} - set(episode.speaker_map))
         episode = replace(episode, draft_speaker_slots=tuple(slots))
         intervals = [
@@ -127,6 +145,7 @@ def write_teacher_draft(
             "split": episode.split,
             "models": {"asr": asr_revision, "aligner": align_revision, "diarizer": diar_revision},
             "configuration": configuration,
+            "stage_seconds": stage_seconds,
         }
         for filename, contents in (
             ("teacher_metadata.json", metadata),
