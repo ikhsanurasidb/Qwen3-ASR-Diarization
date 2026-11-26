@@ -89,3 +89,19 @@ mencakup sedikitnya setengah frame valid. Padding memiliki mask nol.
 Gunakan `episode_frames(sample_count)` untuk evaluasi berurutan dengan grid
 80 ms. Frame terakhir berhenti tepat di sampel akhir. State latih direset per
 jendela, sedangkan evaluasi meneruskan state dalam satu episode.
+
+## Atribusi kata
+
+Panggil `attribute_words` dengan kata asli satu episode, jumlah sampel WAV,
+urutan slot, dan satu baris probabilitas per frame valid dari grid 80 ms.
+Metode `duration-majority` menjumlahkan durasi irisan di atas atau tepat pada
+threshold. `mean-probability` merata-ratakan probabilitas dengan bobot durasi
+irisan. Kedua metode memakai input yang sama.
+
+Jika skor seri, pilih probabilitas tertinggi di frame yang memuat sampel
+tengah kata, lalu ID slot terkecil. Jika timestamp rusak, caller dapat mencoba
+ulang alignment dan memberikan rentang giliran atau blok dalam sampel lewat
+`fallback_spans`, dengan `word_id` sebagai kunci. Jika rentang valid tetap
+tidak ada, gunakan ID slot terkecil dan catat status `failed`. Hasil
+mempertahankan ID, urutan, dan teks asli kata serta mencatat metode, overlap,
+fallback dan pemakaian aturan seri. Bekukan aturan ini setelah tinjauan dev.
