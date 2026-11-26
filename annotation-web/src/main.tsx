@@ -303,7 +303,8 @@ function App() {
               edit({ ...draft, words: [...draft.words, word] });
             }}>Tambah kata</button></div>
             {words.map(word => <WordEditor key={word.word_id} word={word} rate={rate} turn={turn}
-              edit={editWord} remember={remember} play={playRange} />)}
+              edit={editWord} remember={remember} play={playRange}
+              remove={() => edit({ ...draft, words: draft.words.filter(item => item.word_id !== word.word_id) })} />)}
             {unassigned.length > 0 && <div className="unassigned"><h3>Belum ditetapkan</h3>
               {unassigned.map(word => <button key={word.word_id} onClick={() => editWord(word, { turn_id: turn.turn_id })}>
                 Kaitkan “{word.text}”
@@ -330,11 +331,12 @@ function TimeField({ label, sample, rate, update }: {
     }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label>;
 }
 
-function WordEditor({ word, turn, rate, edit, remember, play }: {
+function WordEditor({ word, turn, rate, edit, remember, play, remove }: {
   word: Word; turn: Turn; rate: number;
   edit: (word: Word, change: Partial<Word>, record?: boolean) => void;
   remember: () => void;
   play: (start: number, end: number) => void;
+  remove: () => void;
 }) {
   const hasValidTime = word.start_sample !== null && word.end_sample !== null
     && word.start_sample >= turn.start_sample && word.end_sample <= turn.end_sample
@@ -356,6 +358,12 @@ function WordEditor({ word, turn, rate, edit, remember, play }: {
         update={sample => sample > (word.start_sample ?? turn.start_sample) && sample <= turn.end_sample &&
           (edit(word, { end_sample: sample, start_sample: word.start_sample ?? turn.start_sample, needs_review: false }), true)} />
       {word.needs_review && <span className="review">Perlu ditinjau</span>}
+    </div>
+    <div className="actions">
+      {word.needs_review && <button
+        disabled={!word.text.trim() || (!hasValidTime && (word.start_sample !== null || word.end_sample !== null))}
+        onClick={() => edit(word, { needs_review: false })}>Tandai kata ditinjau</button>}
+      <button className="danger" onClick={remove}>Hapus kata</button>
     </div>
   </div>;
 }
