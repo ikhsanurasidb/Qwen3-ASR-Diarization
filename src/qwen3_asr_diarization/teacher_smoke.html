@@ -24,6 +24,7 @@
   button { cursor: pointer }
   button:disabled { opacity: .5; cursor: default }
   button.primary { background: #245cc9; color: white; border-color: #245cc9 }
+  button.danger { color: #9f1d1d; border-color: #cf8585 }
   :focus-visible { outline: 2px solid #245cc9; outline-offset: 2px }
   .muted { color: #52657e }
   #message { min-height: 1.5rem; margin-bottom: 0 }
@@ -62,6 +63,7 @@
       </label>
       <button class="primary" id="start" disabled>Buat draf</button>
       <button type="button" id="enqueue" disabled>Antrekan semua train</button>
+      <button type="button" class="danger" id="stop-queue" disabled>Hentikan generasi</button>
     </form>
     <p id="prerequisites" class="muted"></p>
     <p id="message" role="status"></p>
@@ -129,6 +131,7 @@
     const active = runs.some(run => ["teacher", "importing"].includes(run.status));
     $("start").disabled = pending || state.gpu_busy || !$("episode").value || !!missing_models.length;
     $("enqueue").disabled = pending || !queue.remaining || !!missing_models.length;
+    $("stop-queue").disabled = pending || (!queue.queued && !queue.running);
     $("queue-summary").textContent = [
       queue.complete + "/" + queue.total + " episode punya label/draf",
       queue.queued + " menunggu",
@@ -249,6 +252,26 @@
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail);
       $("message").textContent = data.queued + " episode masuk antrean · " + data.skipped + " dilewati.";
+      await refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      pending = false;
+      render();
+    }
+  };
+  $("stop-queue").onclick = async () => {
+    if (!confirm("Hentikan proses teacher aktif dan batalkan semua episode yang masih antre?")) return;
+    pending = true;
+    render();
+    try {
+      const response = await fetch("/api/teacher/stop", {
+        method: "POST", headers: {"X-Ingest-UI": "1"}
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail);
+      const active = data.active ? " Proses aktif dihentikan juga." : "";
+      $("message").textContent = data.cancelled + " episode antrean dibatalkan." + active;
       await refresh();
     } catch (error) {
       showError(error);

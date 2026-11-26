@@ -189,6 +189,12 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
         except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @app.post("/api/teacher/stop")
+    def stop_teacher_queue(x_ingest_ui: str | None = Header(None)) -> dict[str, Any]:
+        if x_ingest_ui != "1":
+            raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
+        return teacher.cancel_teacher_queue()
+
     @app.get("/api/teacher/{run_id}/log", response_class=PlainTextResponse)
     def teacher_log(run_id: str) -> str:
         try:

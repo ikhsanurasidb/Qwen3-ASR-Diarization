@@ -67,6 +67,7 @@ class TeacherSmoke:
         self.nemo = models / "nemo" / "diar_streaming_sortformer_4spk-v2.1.nemo"
         self.lock = Lock()
         self.stop = Event()
+        self.cancel_requested = Event()
         self.worker: Thread | None = None
 
     def missing_models(self, aligner: str = "scicom") -> list[str]:
@@ -260,10 +261,29 @@ class TeacherSmoke:
         return dict(state)
 
     def start_worker(self, initial: tuple[Path, dict[str, Any]] | None = None) -> None:
+        self.cancel_requested.clear()
         self.worker = Thread(
             target=self.drain_teacher_queue, args=(initial,), name="episode-gpu-run"
         )
         self.worker.start()
+
+    def cancel_teacher_queue(self) -> dict[str, Any]:
+        with self.lock:
+            runs = self.history()
+            queued = [run for run in runs if run["status"] == "queued"]
+            active = any(run["status"] in {"teacher", "importing"} for run in runs)
+            if not queued and not active:
+                return {"cancelled": 0, "active": False}
+            self.cancel_requested.set()
+            ended_at = time.time()
+            for run in queued:
+                run.update(
+                    status="interrupted",
+                    ended_at=ended_at,
+                    error="Antrean dibatalkan dari halaman Teacher.",
+                )
+                self.save(self.runs / run["run_id"], run)
+            return {"cancelled": len(queued), "active": active}
 
     def has_draft(self, run: dict[str, Any]) -> bool:
         path = self.runs / run["run_id"] / "draft"
@@ -297,6 +317,10 @@ class TeacherSmoke:
         with self.lock:
             if self.stop.is_set():
                 raise ValueError("Worker GPU sedang dihentikan.")
+            if self.cancel_requested.is_set() and self.worker and self.worker.is_alive():
+                raise ValueError("Worker sedang menghentikan antrean; coba lagi sebentar.")
+            if self.cancel_requested.is_set():
+                self.cancel_requested.clear()
             if teacher_mode == "sortformer-only":
                 aligner = "sortformer"
             elif teacher_mode != "full" or aligner not in {"scicom", "qwen3"}:
@@ -344,7 +368,7 @@ class TeacherSmoke:
                 self.run(*initial)
             while True:
                 with self.lock:
-                    if self.stop.is_set():
+                    if self.stop.is_set() or self.cancel_requested.is_set():
                         return
                     queued = [run for run in self.history() if run["status"] == "queued"]
                     if not queued:
@@ -506,7 +530,11 @@ class TeacherSmoke:
             ) as child,
         ):
             try:
-                while child.poll() is None and not self.stop.wait(2):
+                while (
+                    child.poll() is None
+                    and not self.stop.wait(2)
+                    and not self.cancel_requested.is_set()
+                ):
                     if monitor_bin:
                         try:
                             result = subprocess.check_output(
@@ -532,6 +560,8 @@ class TeacherSmoke:
                     child.terminate()
             if self.stop.is_set():
                 raise RuntimeError("Run dihentikan saat server ditutup.")
+            if self.cancel_requested.is_set():
+                raise RuntimeError("Run dibatalkan dari halaman Teacher.")
             if child.returncode:
                 raise RuntimeError(
                     f"{arguments[0]} berhenti dengan kode {child.returncode}. Cek log."
@@ -620,7 +650,8 @@ class TeacherSmoke:
             state["status"] = "complete"
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             logger.exception("GPU run failed for %s", state["episode_id"])
-            state.update(status="interrupted" if self.stop.is_set() else "failed", error=str(exc))
+            interrupted = self.stop.is_set() or self.cancel_requested.is_set()
+            state.update(status="interrupted" if interrupted else "failed", error=str(exc))
         finally:
             state["ended_at"] = time.time()
             self.save(path, state)
