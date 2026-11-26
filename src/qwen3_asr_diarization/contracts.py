@@ -39,6 +39,9 @@ class IntervalRecord:
     kind: str
     text: str | None = None
     provenance: str | None = None
+    turn_id: str | None = None
+    timing_source: str | None = None
+    text_source: str | None = None
 
 
 _SPLITS = {"train", "dev", "test"}
@@ -180,7 +183,61 @@ def parse_interval_record(value: Any, line_number: int, duration_s: float) -> In
     ):
         raise ContractError(f"line {line_number}: unsupported provenance value")
 
-    return IntervalRecord(episode_id, start_s, end_s, speaker_id, kind, text, provenance)
+    turn_id = _require_string(value, "turn_id", line_number) if "turn_id" in value else None
+    sources = []
+    for key in ("timing_source", "text_source"):
+        source = value.get(key)
+        if source is not None and (not isinstance(source, str) or source not in _PROVENANCE):
+            raise ContractError(f"line {line_number}: unsupported {key}")
+        sources.append(source)
+    return IntervalRecord(
+        episode_id,
+        start_s,
+        end_s,
+        speaker_id,
+        kind,
+        text,
+        provenance,
+        turn_id,
+        sources[0],
+        sources[1],
+    )
+
+
+def validate_episode_audio(episode: EpisodeRecord, audio_root: Path) -> tuple[int, int]:
+    resolved_root = audio_root.resolve()
+    audio_file = (resolved_root / Path(episode.audio_path)).resolve()
+    if not audio_file.is_relative_to(resolved_root):
+        raise ContractError(f"episode {episode.episode_id}: audio_path escapes the audio root")
+    if not audio_file.is_file():
+        raise ContractError(
+            f"episode {episode.episode_id}: audio file does not exist: {episode.audio_path}"
+        )
+    digest = sha256_file(audio_file)
+    if digest != episode.audio_sha256:
+        raise ContractError(
+            f"episode {episode.episode_id}: audio_sha256 does not match file contents"
+        )
+    try:
+        with wave.open(str(audio_file), "rb") as wav:
+            sample_rate_hz = wav.getframerate()
+            channels = wav.getnchannels()
+            frame_count = wav.getnframes()
+            width = wav.getsampwidth()
+    except (wave.Error, EOFError) as exc:
+        raise ContractError(
+            f"episode {episode.episode_id}: audio file is not a readable WAV"
+        ) from exc
+    actual_duration_s = frame_count / sample_rate_hz
+    if sample_rate_hz != episode.sample_rate_hz or channels != episode.channels:
+        raise ContractError(
+            f"episode {episode.episode_id}: manifest audio format does not match WAV header"
+        )
+    if abs(actual_duration_s - episode.duration_s) > 1 / sample_rate_hz:
+        raise ContractError(
+            f"episode {episode.episode_id}: manifest duration does not match WAV sample count"
+        )
+    return frame_count, width
 
 
 def load_manifest(
@@ -211,37 +268,7 @@ def load_manifest(
                         f"'{previous_split}' and '{record.split}' splits"
                     )
             if audio_root is not None:
-                resolved_root = audio_root.resolve()
-                audio_file = (resolved_root / Path(record.audio_path)).resolve()
-                if not audio_file.is_relative_to(resolved_root):
-                    raise ContractError(f"line {line_number}: audio_path escapes the audio root")
-                if not audio_file.is_file():
-                    raise ContractError(
-                        f"line {line_number}: audio file does not exist: {record.audio_path}"
-                    )
-                digest = sha256_file(audio_file)
-                if digest != record.audio_sha256:
-                    raise ContractError(
-                        f"line {line_number}: audio_sha256 does not match file contents"
-                    )
-                try:
-                    with wave.open(str(audio_file), "rb") as wav:
-                        sample_rate_hz = wav.getframerate()
-                        channels = wav.getnchannels()
-                        frame_count = wav.getnframes()
-                except (wave.Error, EOFError) as exc:
-                    raise ContractError(
-                        f"line {line_number}: audio file is not a readable WAV"
-                    ) from exc
-                actual_duration_s = frame_count / sample_rate_hz
-                if sample_rate_hz != record.sample_rate_hz or channels != record.channels:
-                    raise ContractError(
-                        f"line {line_number}: manifest audio format does not match WAV header"
-                    )
-                if abs(actual_duration_s - record.duration_s) > 1 / sample_rate_hz:
-                    raise ContractError(
-                        f"line {line_number}: manifest duration does not match WAV sample count"
-                    )
+                validate_episode_audio(record, audio_root)
             records.append(record)
     if not records:
         raise ContractError("manifest contains no episode records")

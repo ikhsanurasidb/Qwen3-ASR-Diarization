@@ -105,3 +105,43 @@ ulang alignment dan memberikan rentang giliran atau blok dalam sampel lewat
 tidak ada, gunakan ID slot terkecil dan catat status `failed`. Hasil
 mempertahankan ID, urutan, dan teks asli kata serta mencatat metode, overlap,
 fallback dan pemakaian aturan seri. Bekukan aturan ini setelah tinjauan dev.
+
+## Penyimpanan dan ekspor anotasi
+
+A07 menyimpan satu snapshot per revisi dalam SQLite. Batas waktu internal
+menggunakan sampel integer pada WAV PCM16 mono 16 kHz. Jalankan contoh
+berikut dari root repo dengan nama database dan direktori ekspor baru.
+
+```sh
+qwen-diar annotations editor.sqlite import E_FIXTURE_001 fixtures/manifest.jsonl fixtures/intervals.jsonl --audio-root fixtures --words fixtures/words.jsonl --uem fixtures/uem.jsonl
+qwen-diar annotations editor.sqlite show E_FIXTURE_001 > draft.json
+qwen-diar annotations editor.sqlite save E_FIXTURE_001 draft.json --base-revision 1 --operation-id edit-001 --author annotator-01
+qwen-diar annotations editor.sqlite export E_FIXTURE_001 export-rev2 --revision 2
+```
+
+Impor memeriksa WAV dan hash. Input giliran bisa berupa JSONL atau RTTM
+teacher. Simpan draf teks ASR di JSONL giliran atau berikan JSONL kata melalui
+`--words`. Kata berwaktu tanpa induk eksplisit ditetapkan hanya jika satu
+giliran memiliki irisan terbesar. Kata seri, tanpa irisan, atau tanpa waktu
+tetap tersedia untuk ditinjau. Impor ulang sumber yang sama mengembalikan
+revisi terkini. Sumber yang berbeda untuk episode yang sama ditolak agar
+koreksi tidak tertimpa.
+
+Edit `turns` dan `words` dalam draf sebelum menyimpan. Pertahankan ID yang
+sudah ada dan kirim urutan kata melalui `ordinal`. Kirim ulang payload dengan
+ID operasi yang sama bila respons penyimpanan hilang. Jika versi dasar sudah
+tertinggal, CLI keluar dengan kode 2. Ambil revisi terbaru melalui `show` dan
+gabungkan perubahan secara eksplisit. Ini adalah API penyimpanan yang
+nantinya dipanggil editor setelah jeda mengetik atau selesai menyeret batas.
+
+Perubahan teks dan perubahan timestamp memiliki provenance sendiri. Kata yang
+teksnya berubah tanpa penyesuaian timestamp atau berada di luar giliran induk
+ditandai untuk ditinjau. Gunakan `--finalize` saat kedua daftar
+`reviewed_ranges.diarization` dan `reviewed_ranges.transcript` sudah menutupi
+seluruh episode dan semua kata sudah ditetapkan ke giliran tanpa review
+tertunda. Simpan ulang sebagai revisi baru untuk mengoreksi snapshot lama.
+
+Ekspor satu revisi eksplisit ke direktori baru. Paket memuat RTTM, UEM teks
+dan JSONL, transkrip JSONL, SegLST, kata JSONL dan manifest dengan revisi
+anotasi serta hash WAV. Status finalisasi ada di manifest. Jalur audio tetap
+relatif pada root audio asli.

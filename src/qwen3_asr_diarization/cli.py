@@ -12,6 +12,7 @@ import wave
 from dataclasses import asdict
 from pathlib import Path
 
+from qwen3_asr_diarization.annotation_cli import add_annotation_commands, run_annotation_command
 from qwen3_asr_diarization.contracts import (
     ContractError,
     IntervalRecord,
@@ -124,6 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Research pipeline tools for Qwen3-ASR podcast diarization.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    add_annotation_commands(commands)
 
     train_parser = commands.add_parser(
         "train-manifest", help="Write independent training windows as JSONL."
@@ -182,6 +184,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
+    if args.command == "annotations":
+        return run_annotation_command(args)
     if args.command == "train-manifest":
         try:
             episodes = load_manifest(args.manifest)
