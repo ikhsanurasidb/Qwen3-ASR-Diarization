@@ -19,7 +19,7 @@ Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi
 - **A15 siap pilot:** tiga varian berlatih pada fixture CPU dan checkpoint weighted berhasil dilanjutkan. Validasi GPU menunggu H05.
 - **A16 siap pilot:** shared, FIFO-only, modular dan dua atribusi menghasilkan paket yang dapat dinilai pada matriks sintetis CPU. Benchmark penelitian menunggu H06.
 - **A17 selesai:** panduan Linux tersedia dari fixture CPU sampai operasi workstation GPU.
-- **A18 selesai:** panduan PowerShell CPU dan WSL2 GPU tersedia. Verifikasi perangkat Windows menunggu H08.
+- **A18 selesai:** panduan PowerShell CPU, pilot GPU native RTX 5060, dan alternatif WSL2 tersedia. Verifikasi perangkat Windows menunggu H08.
 - **A11 selesai:** kedua metode atribusi dan fallback diverifikasi dengan contoh panduan dan fixture CPU.
 - **Menunggu input peneliti:** H01 inventaris dan izin sumber podcast. Form pengumpulan ada di [HUMAN_DATA_INVENTORY.md](HUMAN_DATA_INVENTORY.md). Kandidat dan status izin harus diberikan atau diverifikasi manusia sebelum audio nyata diproses.
 - **H02 menunggu H01:** skrip penguncian dan format bukti audit tersedia. Partisi korpus dikunci setelah keputusan peneliti.
@@ -30,9 +30,9 @@ Dasar metodologi adalah [Outline Skripsi, terutama Bab III–IV](Outline_Skripsi
 |---|---|---|
 | VPS Linux tanpa GPU | Implementasi CLI, ingest, editor, scorer dan logika model memakai audio sintetis pendek, tensor kecil dan backend tiruan. | Alur fixture berjalan dengan profil dependensi ringan, tanpa unduhan bobot. |
 | Windows native dan Linux CPU | Instalasi paket dasar, FFmpeg, editor, scoring, pemeriksaan tipe dan fixture dalam CI. | Checkout bersih pada kedua OS menghasilkan keluaran fixture yang sama, termasuk saat path berisi spasi. |
-| Workstation Linux atau Windows dengan WSL2 | Teacher, shared encoder, NeMo, alignment, training, inferensi dan benchmark. | Operator menyimpan revisi komponen, log kernel GPU nyata, artefak tiap episode dan pengukuran perangkat. |
+| Workstation Linux, Windows native (pilot), atau Windows dengan WSL2 | Teacher, shared encoder, NeMo, alignment, training, inferensi dan benchmark. | Operator menyimpan revisi komponen, log kernel GPU nyata, artefak tiap episode dan pengukuran perangkat. |
 
-Target GPU dalam panduan adalah RTX 5070 12 GB. Tetapkan kombinasi driver, wheel PyTorch/CUDA, dtype, kapasitas disk dan batch efektif berdasarkan pilot. Windows menggunakan PowerShell untuk setup host dan shell Linux di WSL2 untuk pipeline GPU.
+Target workstation pengguna adalah RTX 5060. Tetapkan kombinasi driver, wheel PyTorch/CUDA, dtype, kapasitas disk dan batch efektif berdasarkan pilot. Windows memiliki [jalur pilot GPU native](SETUP_WINDOWS_NATIVE_GPU.md) serta jalur WSL2 alternatif. Dukungan model di Windows native menunggu bukti pilot.
 
 **A = Agent. H = Human in the Loop.** Kolom *Perlu* berisi pendahulu langsung. Ambil tiket segera setelah pendahulunya selesai. H01 dapat dimulai sejak hari pertama karena izin dan audit identitas memerlukan waktu. Setelah split dikunci, anotasi gold dapat berjalan bersamaan dengan pilot teknis.
 
@@ -80,7 +80,7 @@ Target GPU dalam panduan adalah RTX 5070 12 GB. Tetapkan kombinasi driver, wheel
 | H05 · Training dan seleksi | A03, A15, H03, H04 | Periksa satu optimizer step dan overfit subset kecil. Latih tiga varian dengan seed, anggaran update dan kebijakan validasi sebanding. Pilih checkpoint/threshold berdasarkan DER korpus dev pada collar 0 s. | Simpan log gradien, Qwen beku, peak VRAM train dan skor tiap kandidat. Bekukan ketiga checkpoint, pemenang dev, baseline, normalisasi, aturan seri serta atribusi sebelum membuka test. |
 | H06 · Matriks test dan benchmark | H05, A16 | Nilai ketiga varian untuk RQ1. Untuk RQ2 ubah hanya penggunaan speaker cache pada pemenang dev. Untuk RQ3 bandingkan dengan baseline modular pada ASR, decoding, aligner dan atribusi sebanding. Bandingkan juga dua aturan atribusi pada timestamp identik. | Seluruh enam episode memiliki keluaran valid. Jalankan ulang dari WAV tanpa cache offline, warm-up di luar test, urutan bergantian, GPU tersinkronisasi. Laporkan RTF korpus dari total waktu/durasi dan maksimum peak VRAM dengan metode ukur sama. |
 | H07 · Analisis dan Bab IV–V | H06 | Peneliti menilai hasil H1–H3 per episode dan korpus. Audit salah atribusi serta kata hilang ketika overlap. | Tabel memuat miss, false alarm, confusion, WER/cpWER dan waktu tiap tahap. Untuk jeda melebihi FIFO, laporkan salah-slot per giliran kembali terdeteksi dan missed per seluruh giliran kembali. Tautkan angka ke run dan bahas batas generalisasi enam episode. |
-| H08 · Verifikasi panduan | A17, A18, H05 | Operator lain mengikuti kedua panduan dari instalasi bersih di Linux dan Windows/WSL2. Dapat berlangsung paralel dengan H06. | Simpan versi, perangkat, perintah, log dan artefak ingest → anotasi → training kecil → evaluasi → inferensi WAV baru. Perbaiki langkah yang gagal dan ulangi pada OS terkait sebelum menyatakan dukungan terverifikasi. |
+| H08 · Verifikasi panduan | A17, A18, H05 | Operator lain mengikuti kedua panduan dari instalasi bersih di Linux dan Windows native pada RTX 5060. Gunakan WSL2 bila ingin memverifikasi jalur alternatif. Dapat berlangsung paralel dengan H06. | Simpan versi, perangkat, perintah, log dan artefak ingest → anotasi → training kecil → evaluasi → inferensi WAV baru. Perbaiki langkah yang gagal dan ulangi pada OS terkait sebelum menyatakan dukungan terverifikasi. |
 
 ## Aturan kontribusi dan review
 

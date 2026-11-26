@@ -1,7 +1,9 @@
 # Menjalankan pipeline di Windows
 
-Pakai **PowerShell native** untuk fixture CPU dan editor, atau **WSL2** dengan
-Ubuntu untuk jalur GPU. Simpan project dan file eksperimen dalam satu lingkungan
+Pakai **PowerShell native** untuk fixture CPU dan editor. Untuk training dan
+inferensi GPU di RTX 5060 tanpa virtualisasi, ikuti
+[pilot GPU Windows native](SETUP_WINDOWS_NATIVE_GPU.md). Bagian WSL2 di bawah
+menjelaskan jalur GPU alternatif. Simpan project dan file eksperimen dalam satu lingkungan
 selama satu run. Git, FFmpeg/FFprobe, Python, dan Node yang dipakai harus berasal
 dari lingkungan itu.
 

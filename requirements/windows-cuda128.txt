@@ -1,0 +1,7 @@
+# Candidate Windows x64 stack for the CUDA pilot. Install PyTorch wheels first.
+torch==2.10.0+cu128
+torchvision==0.25.0+cu128
+torchaudio==2.10.0+cu128
+qwen-asr==0.0.6
+transformers==4.57.6
+nemo-toolkit==3.0.0

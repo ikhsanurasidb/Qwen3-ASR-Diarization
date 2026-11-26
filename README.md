@@ -85,3 +85,6 @@ option requires the `scoring` profile. Review both passes before finalization.
 See [Linux setup](docs/SETUP_LINUX.md) and
 [Windows and WSL2 setup](docs/SETUP_WINDOWS.md) for CPU smoke runs,
 checkpoint setup, corpus gathering, annotation, training, evaluation and inference.
+
+For an RTX 5060 on Windows without virtualization, see the
+[native Windows CUDA pilot](docs/SETUP_WINDOWS_NATIVE_GPU.md).

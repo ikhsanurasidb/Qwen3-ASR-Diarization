@@ -2,7 +2,7 @@
 
 Jalankan perintah Bash dari root repository. Bagian fixture memakai CPU dan
 audio sintetis. Bagian workstation memakai checkpoint yang disiapkan untuk
-riset. GPU acuan panduan adalah RTX 5070 12 GB. Kapasitas disk dan VRAM yang
+riset. Workstation pengguna menggunakan RTX 5060. Kapasitas disk dan VRAM yang
 dibutuhkan aktual ditetapkan dalam pilot H03/H05.
 
 ## 1. Instalasi
