@@ -22,6 +22,7 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("--seed", type=int, default=19)
     train.add_argument("--resume", action="store_true")
     train.add_argument("--update-report", type=Path, help="Write saved optimizer updates to JSONL.")
+    train.add_argument("--stop-file", type=Path, help="Stop after the current saved update.")
     train.add_argument(
         "--teacher-labels", action="store_true", help="Allow local Sortformer draft slots."
     )
@@ -106,6 +107,7 @@ def run_training_command(args: argparse.Namespace) -> int:
             resume=args.resume,
             teacher_labels=args.teacher_labels,
             report_update=report_update,
+            stop_requested=(lambda: args.stop_file is not None and args.stop_file.is_file()),
         )
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))
     except (OSError, ValueError, RuntimeError, ImportError) as exc:

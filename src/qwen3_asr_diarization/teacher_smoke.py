@@ -159,7 +159,22 @@ class TeacherSmoke:
             for line in events.splitlines():
                 event = json.loads(line)
                 stages[event["stage"]] = event["duration_s"]
-        return {**state, "stages": stages}
+        stop_requested = state["status"] == "training" and (
+            run / "stop-training.request"
+        ).is_file()
+        return {**state, "stop_requested": stop_requested, "stages": stages}
+
+    def request_training_stop(self, run_id: str) -> dict[str, Any]:
+        if not RUN_ID.fullmatch(run_id) or not run_id.startswith("training-"):
+            raise ValueError("Run training tidak ditemukan.")
+        with self.lock:
+            path = self.runs / run_id
+            state = json.loads((path / "status.json").read_text(encoding="utf-8"))
+            if state.get("status") != "training":
+                raise ValueError("Training ini sudah tidak berjalan.")
+            stop_file = path / "stop-training.request"
+            stop_file.touch(exist_ok=True)
+            return {"run_id": run_id, "stop_requested": True}
 
     def history(self, prefix: str = "teacher-smoke") -> list[dict[str, Any]]:
         states = []
@@ -554,12 +569,21 @@ class TeacherSmoke:
         self.stop.clear()
         for state in self.history() + self.history("inference") + self.history("training"):
             if state["status"] in ACTIVE_STATUSES:
+                path = self.runs / state["run_id"]
+                requested_training_stop = state["status"] == "training" and (
+                    path / "stop-training.request"
+                ).is_file()
                 state.update(
                     status="interrupted",
                     ended_at=time.time(),
-                    error="Server berhenti saat run aktif.",
+                    error=(
+                        "Training dihentikan atas permintaan pengguna; checkpoint terakhir "
+                        "tetap tersedia untuk resume."
+                        if requested_training_stop
+                        else "Server berhenti saat run aktif."
+                    ),
                 )
-                self.save(self.runs / state["run_id"], state)
+                self.save(path, state)
         if any(run["status"] == "queued" for run in self.history()):
             self.start_worker()
 
@@ -698,6 +722,8 @@ class TeacherSmoke:
                 "--teacher-labels",
                 "--update-report",
                 str(path / "updates.jsonl"),
+                "--stop-file",
+                str(path / "stop-training.request"),
                 *self.model_args(),
                 *options,
             ],
@@ -709,9 +735,28 @@ class TeacherSmoke:
                 self.infer(path, state)
             elif state["status"] == "training":
                 self.train(path, state)
+                if (path / "stop-training.request").is_file():
+                    report = path / "updates.jsonl"
+                    completed = (
+                        sum(1 for line in report.read_text(encoding="utf-8").splitlines() if line)
+                        if report.is_file()
+                        else 0
+                    )
+                    checkpoint = path / "head.pt"
+                    detail = (
+                        f"Checkpoint update terakhir ({completed}) tersimpan."
+                        if checkpoint.is_file()
+                        else "Dihentikan sebelum update pertama; checkpoint belum terbentuk."
+                    )
+                    state.update(
+                        status="interrupted",
+                        error=f"Training dihentikan setelah menyelesaikan update aktif. {detail}",
+                    )
+                else:
+                    state["status"] = "complete"
             else:
                 self.draft(path, state)
-            state["status"] = "complete"
+                state["status"] = "complete"
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             logger.exception("GPU run failed for %s", state["episode_id"])
             interrupted = self.stop.is_set() or self.cancel_requested.is_set()

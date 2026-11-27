@@ -166,6 +166,7 @@ def train(
     resume: bool,
     teacher_labels: bool = False,
     report_update: Callable[[dict[str, Any]], None] | None = None,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     if min(updates, accumulation) <= 0:
         raise ContractError("updates and accumulation must be positive")
@@ -236,6 +237,8 @@ def train(
         cursor, start_update = state["cursor"], state["update"]
     reports = []
     for update in range(start_update + 1, start_update + updates + 1):
+        if stop_requested is not None and stop_requested():
+            break
         optimizer.zero_grad(set_to_none=True)
         denominator = 0
         loss_sum = 0.0
@@ -305,4 +308,6 @@ def train(
         )
         if report_update is not None:
             report_update(reports[-1])
+        if stop_requested is not None and stop_requested():
+            break
     return reports

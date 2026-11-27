@@ -24,11 +24,13 @@
   button { cursor: pointer }
   button:disabled { opacity: .5; cursor: default }
   button.primary { background: #245cc9; color: white; border-color: #245cc9 }
+  button.danger { color: #9f1d1d; border-color: #cf8585 }
   :focus-visible { outline: 2px solid #245cc9; outline-offset: 2px }
   p { margin: .5rem 0 }
   .muted { color: #52657e }
   #requirements { margin: .5rem 0 }
   .scroll { overflow-x: auto }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem }
   table { width: 100%; border-collapse: collapse }
   th,td { padding: .6rem .5rem; border-bottom: 1px solid #d5e0ec; text-align: left }
   th { font-size: .86rem; white-space: nowrap }
@@ -58,7 +60,10 @@
       <label id="accumulation-field">Akumulasi gradien<input id="accumulation" type="number" min="1" step="1" value="1" required></label>
       <label id="seed-field">Seed<input id="seed" type="number" step="1" value="19" required></label>
       <label id="source-field" class="wide"><span id="source-label">Draf teacher</span><select id="source"><option value="">Pilih draf</option></select></label>
-      <div><button id="start" class="primary" disabled>Mulai training</button></div>
+      <div class="actions">
+        <button id="start" class="primary" disabled>Mulai training</button>
+        <button id="stop-training" class="danger" type="button" disabled>Hentikan training</button>
+      </div>
     </form>
     <p id="hint" class="muted"></p>
     <p id="message" role="status"></p>
@@ -104,6 +109,7 @@
     }));
     const mode = $("mode").value;
     const resume = mode === "resume";
+    const activeTraining = runs.find(run => run.status === "training");
     const sources = mode === "teacher-corpus" ? [] : resume ? runs.filter(run => run.checkpoint_ready).map(run =>
       [run.run_id, run.episode_id + " · " + run.variant + " · " + run.run_id])
       : drafts.map(draft => [draft.run_id, draft.episode_id + " · " + draft.title + " · " + (draft.aligner ?? "scicom") + " · " + draft.run_id]);
@@ -133,6 +139,9 @@
     $("start").disabled = pending || gpu_busy || !!missing_models.length ||
       (mode === "corpus" ? !!corpus_problems.length
         : mode === "teacher-corpus" ? labeled === 0 : !$("source").value);
+    $("stop-training").disabled = pending || !activeTraining || activeTraining.stop_requested;
+    $("stop-training").textContent = activeTraining?.stop_requested
+      ? "Menunggu checkpoint tersimpan…" : "Hentikan training";
     $("hint").textContent = [
       mode === "smoke" ? "Menggunakan label diarization otomatis dari draf teacher." : "",
       mode === "teacher-corpus" ? labeled + " draf teacher train akan digabung ke input run lokal. Mode ini tidak memerlukan data/locked atau train-labels.jsonl; label tetap pseudo-label otomatis. Karena hanya memakai train, loss tidak mengukur performa generalisasi." : "",
@@ -149,7 +158,8 @@
         tr.insertCell().textContent = run.episode_id + " · " + run.title;
         tr.insertCell().textContent = modes[run.mode];
         tr.insertCell().textContent = run.variant;
-        tr.insertCell().textContent = statuses[run.status];
+        tr.insertCell().textContent = run.status === "training" && run.stop_requested
+          ? "Menghentikan setelah update ini" : statuses[run.status];
         const button = document.createElement("button");
         button.textContent = "Lihat progres";
         button.onclick = () => { selectedRun = run.run_id; void detail().catch(showError); };
@@ -168,7 +178,8 @@
     const {run, completed_updates, latest_update, log, checkpoint_ready} = await response.json();
     if (selectedRun !== runId) return;
     $("details").hidden = false;
-    $("summary").textContent = run.run_id + " · " + statuses[run.status] + " · "
+    const runStatus = run.stop_requested ? "Menghentikan setelah update aktif" : statuses[run.status];
+    $("summary").textContent = run.run_id + " · " + runStatus + " · "
       + completed_updates + "/" + run.updates + " update tersimpan" + (run.error ? " · " + run.error : "");
     $("progress").max = run.updates;
     $("progress").value = completed_updates;
@@ -194,6 +205,27 @@
   }
 
   $("config").onchange = render;
+  $("stop-training").onclick = async () => {
+    const run = state?.runs.find(item => item.status === "training");
+    if (!run) return;
+    if (!confirm("Training menyelesaikan update yang sedang dikerjakan, menyimpan checkpoint, lalu berhenti. Lanjutkan?")) return;
+    pending = true;
+    render();
+    try {
+      const response = await fetch("/api/training/" + encodeURIComponent(run.run_id) + "/stop", {
+        method: "POST", headers: {"X-Ingest-UI": "1"}
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail);
+      $("message").textContent = "Permintaan berhenti diterima. Checkpoint akan disimpan setelah update aktif selesai.";
+      await refresh();
+    } catch (error) {
+      showError(error);
+    } finally {
+      pending = false;
+      render();
+    }
+  };
   $("config").onsubmit = async event => {
     event.preventDefault();
     const query = new URLSearchParams(Object.fromEntries(
