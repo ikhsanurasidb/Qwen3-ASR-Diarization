@@ -731,6 +731,7 @@ class TeacherSmoke:
         try:
             if state["status"] == "inference":
                 self.infer(path, state)
+                state["status"] = "complete"
             elif state["status"] == "training":
                 self.train(path, state)
                 if (path / "stop-training.request").is_file():
