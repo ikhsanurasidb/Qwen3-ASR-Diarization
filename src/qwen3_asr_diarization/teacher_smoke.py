@@ -416,8 +416,10 @@ class TeacherSmoke:
             "error": None,
         }
         self.save(path, state)
+        # Copy before the worker starts: it mutates state (e.g. downloading -> inference).
+        snapshot = dict(state)
         self.start_worker((path, state))
-        return dict(state)
+        return snapshot
 
     def start_worker(self, initial: tuple[Path, dict[str, Any]] | None = None) -> None:
         self.cancel_requested.clear()
