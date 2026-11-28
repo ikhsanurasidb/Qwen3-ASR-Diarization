@@ -1,0 +1,129 @@
+person_id,name,episodes,splits
+P001,Gita Wirjawan,6,test
+P002,Bhima Yudhistira,1,test
+P003,M. Quraish Shihab,1,test
+P004,dr. Ryu Hasan,1,test
+P005,Steffano Ridwan,1,test
+P006,Ivan Cahyadi,1,test
+P007,Deddy Corbuzier,3,train
+P008,Jusuf Hamka,1,train
+P009,Gofar Hilman,1,train
+P010,Habib Husein Ja'far,9,train
+P011,Tretan Muslim,9,train
+P012,Mamat Alkatiri,9,train
+P013,Isa Bajaj,1,train
+P014,Bene Dion Rajagukguk,1,train
+P015,Derry Sulaiman,1,train
+P016,Sabrang Mowo Damar Panuluh,1,train
+P017,dr. Stephanie,1,train
+P018,Nurzah,1,train
+P019,Fajar Sadboy,1,train
+P020,Vior,1,train
+P021,Helmy Yahya,27,train
+P022,Irma Hutabarat,1,train
+P023,Stella Christie,1,train
+P024,Veronica Utami,1,train
+P025,Hendri Satrio,1,train
+P026,Anwar Hafid,1,train
+P027,Irfan Setiaputra,1,train
+P028,Arif Brata,1,train
+P029,Basuki Tjahaja Purnama,1,train
+P030,Oki DM,1,train
+P031,Siti Fadilah Supari,1,train
+P032,Kan Eddy,1,train
+P033,Sutan Adil,1,train
+P034,Sunarso,1,train
+P035,Sudirman Said,1,train
+P036,Inaya Wahid,1,train
+P037,Dinna Prapto Raharja,1,train
+P038,Rene Suhardono,1,train
+P039,dr. Henry Suhendra,1,train
+P040,Agung Firman Sampurna,1,train
+P041,Felix Siauw,1,train
+P042,Ruben Onsu,1,train
+P043,Nessie Judge,1,train
+P044,Dondy Tan,1,train
+P045,Choky Sitohang,1,train
+P046,Nasir Tamara,1,train
+P047,Dina Sulaeman,1,train
+P048,Ate,1,train
+P049,Ali Akbar,1,train
+P050,Daniel Mananta,10,dev
+P051,Cantika Abigail,1,dev
+P052,Bang Dame,1,dev
+P053,Nazril Irham (Ariel),1,dev
+P054,Sule,1,dev
+P055,Chelsea Agatha,1,dev
+P056,Ubay,1,dev
+P057,Novia Bachmid,1,dev
+P058,Afgansyah Reza,1,dev
+P059,Rachel Amanda,1,dev
+P060,Syakir Daulay,1,dev
+P061,Raditya Dika,29,train
+P062,Ligwina Hananto,1,train
+P063,Imam Darto,1,train
+P064,Aci Resti,1,train
+P065,dr. Tirta Mandira Hudhi,3,train
+P066,Aloy,1,train
+P067,Niko,1,train
+P068,Sastra Silalahi,1,train
+P069,Nadia Omara,1,train
+P070,Ridwan Hanif,1,train
+P071,Anissa Aziza,3,train
+P072,Pandji Pragiwaksono,1,train
+P073,Yono Bakrie,3,train
+P074,Sheila Dara Aisha,1,train
+P075,Ziva Magnolya,1,train
+P076,Iqbaal Ramadhan,1,train
+P077,Amanda Manopo,1,train
+P078,dr. Aditya Pratama,1,train
+P079,Aldi Taher,1,train
+P080,dr. Gia Pratama,1,train
+P081,Ikhsanuddin Qothi,1,train
+P082,Ivan Gunawan,1,train
+P083,Asila Maisa,1,train
+P084,Ebel Cobra,1,train
+P085,dr. Maria,1,train
+P086,Lyodra Ginting,1,train
+P087,Aqeela Calista,1,train
+P088,Aa Juju,1,train
+P089,dr. Amir Shidik,1,train
+P090,Mochamad Asri,1,test
+P091,Pandu,1,train
+P092,Rais,1,train
+P093,Yudha,1,train
+P094,dr. Patricia Angel,1,train
+P095,Tantri (Kotak),1,train
+P096,Cella (Kotak),1,train
+P097,Chua (Kotak),1,train
+P098,Arie Putra,16,train
+P099,Budi Adiputro,16,train
+P100,Burhanuddin Muhtadi,1,train
+P101,Rocky Gerung,1,train
+P102,Rizal Mallarangeng,1,train
+P103,Puthut EA,1,train
+P104,Bima Arya,1,train
+P105,Laksamana Sukardi,1,train
+P106,Fadli Zon,1,train
+P107,Meutya Hafid,1,train
+P108,Erros Djarot,1,train
+P109,Zulfan Lindan,1,train
+P110,Patrice Rio Capella,1,train
+P111,Jessica Iskandar,1,train
+P112,Vincent Verhaag,1,train
+P113,dr. Nadya,1,train
+P114,Fadil Jaidi,1,train
+P115,Syahrini,1,train
+P116,Prof. Raymond Tjandrawinata,1,train
+P117,dr. Ikhsan,1,train
+P118,Vicky Nastasha,1,train
+P119,Iben Ma,1,train
+P120,Natasha Abigeyl,1,train
+P121,dr. Stanley Setiawan,1,train
+P122,dr. Ayman Alatas,1,train
+P123,Samuel Amarta,1,train
+P124,Andra Soni,1,train
+P125,Ahmad Ali,1,train
+P126,Bambang Wuryanto,1,train
+P127,Hasan Nasbi,1,train
+P128,Budi Arie Setiadi,1,train
