@@ -49,6 +49,9 @@
   .spark .cursor { stroke: #8899ad; stroke-width: 1 }
   .spark .dot { fill: #245cc9; stroke: white; stroke-width: 2 }
   .badge { color: #b54708; font-weight: 600 }
+  .alarm { color: #9f1d1d; font-weight: 600 }
+  caption { text-align: left; padding-bottom: .25rem }
+  td.num { font-variant-numeric: tabular-nums }
   pre { max-height: 21rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
 </style>
 <header><div class="wrap bar"><h1>Training diarization head</h1><nav><a href="/">Ingest YouTube</a><a href="/teacher">Teacher Draft</a><a href="/inference">Inference</a></nav></div></header>
@@ -78,8 +81,11 @@
         <option value="resume">Lanjutkan checkpoint</option>
       </select></label>
       <label>Jumlah update<input id="updates" type="number" min="1" step="1" value="1" required></label>
-      <label id="variant-field">Varian<select id="variant"><option>block14</option><option selected>block24</option><option>weighted</option></select></label>
+      <label id="variant-field">Varian<select id="variant"><option selected>block08</option><option>block14</option><option>block24</option><option>weighted</option></select></label>
       <label id="accumulation-field">Akumulasi gradien<input id="accumulation" type="number" min="1" step="1" value="1" required></label>
+      <label id="freeze_updates-field" title="Selama update ini hanya adapter yang dilatih; transformer dan classifier pretrained dibekukan.">Head beku (update)<input id="freeze_updates" type="number" min="0" step="1" value="100" required></label>
+      <label id="warmup_updates-field">Warmup LR (update)<input id="warmup_updates" type="number" min="0" step="1" value="50" required></label>
+      <label id="total_updates-field">Total update jadwal LR<input id="total_updates" type="number" min="1" step="1" placeholder="= jumlah update"></label>
       <label id="seed-field">Seed<input id="seed" type="number" step="1" value="19" required></label>
       <label id="source-field" class="wide"><span id="source-label">Draf teacher</span><select id="source"><option value="">Pilih draf</option></select></label>
       <div class="actions">
@@ -102,6 +108,13 @@
     <p id="summary" class="muted"></p>
     <progress id="progress" aria-label="Optimizer updates tersimpan"></progress>
     <p id="metrics"></p>
+    <p id="alarm" class="alarm" hidden></p>
+    <div class="scroll"><table id="stages" hidden>
+      <caption class="muted">Diagnostik update terakhir · variasi antar-frame per tahap</caption>
+      <thead><tr><th>Tahap</th><th>Std antar-frame</th><th>RMS</th><th>Porsi offset konstan</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+    <p id="slots" class="muted"></p>
     <a id="checkpoint" hidden>Unduh checkpoint</a>
     <pre id="log" tabindex="0"></pre>
   </section>
@@ -154,7 +167,7 @@
     }
     $("source-label").textContent = resume ? "Run dengan checkpoint" : "Draf teacher";
     $("source-field").hidden = mode === "corpus" || mode === "teacher-corpus";
-    for (const id of ["variant", "accumulation", "seed"]) {
+    for (const id of ["variant", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates"]) {
       $(id + "-field").hidden = resume;
       $(id).disabled = resume;
     }
@@ -168,7 +181,8 @@
       mode === "smoke" ? "Menggunakan label diarization otomatis dari draf teacher." : "",
       mode === "teacher-corpus" ? labeled + " draf teacher train akan digabung ke input run lokal. Mode ini tidak memerlukan data/locked atau train-labels.jsonl; label tetap pseudo-label otomatis. Karena hanya memakai train, loss tidak mengukur performa generalisasi." : "",
       mode === "corpus" && corpus_problems.length ? "Mode ini menunggu berkas H02: manifest, label train, dan split lock." : "",
-      resume ? "Jumlah update dihitung sebagai tambahan. Varian, seed, dan akumulasi mengikuti run asal." : "",
+      resume ? "Jumlah update dihitung sebagai tambahan. Varian, seed, akumulasi, dan jadwal LR mengikuti run asal (hanya run resep v3)." : "",
+      !resume ? "Untuk dilatih per epoch dengan resume, isi Total update jadwal LR dengan total semua epoch (mis. 5 × update per epoch)." : "",
       gpu_busy ? "Worker GPU sedang berjalan. Halaman bisa dimuat ulang." : ""
     ].filter(Boolean).join(" ");
 
@@ -209,12 +223,45 @@
       + latest_update.loss.toFixed(4) + " · " + latest_update.valid_targets + " target valid"
       + (latest_update.peak_vram_bytes != null ? " · VRAM " +
         (latest_update.peak_vram_bytes / 1073741824).toFixed(2) + " GiB" : "") : "";
+    renderDiagnostics(latest_update);
     $("checkpoint").hidden = !checkpoint_ready;
     $("checkpoint").href = path + "/checkpoint";
     const view = $("log");
     const follow = view.scrollHeight - view.scrollTop - view.clientHeight < 25;
     view.textContent = log || "Menunggu output proses…";
     if (follow) view.scrollTop = view.scrollHeight;
+  }
+
+  const fixed = (value, digits = 3) => value == null || Number.isNaN(value) ? "–" : value.toFixed(digits);
+  const stageNames = {input: "Input (fitur Qwen, ternormalisasi)", adapter: "Output adapter",
+    "transformer.out": "Output transformer"};
+  function renderDiagnostics(update) {
+    const diag = update?.diagnostics;
+    const alarm = update?.alarm || update?.warning;
+    $("alarm").hidden = !alarm;
+    $("alarm").textContent = alarm ? "⚠ " + alarm : "";
+    $("stages").hidden = !diag;
+    $("slots").textContent = "";
+    if (!diag) return;
+    $("stages").tBodies[0].replaceChildren(...Object.entries(stageNames).filter(([key]) => diag[key]).map(([key, label]) => {
+      const tr = document.createElement("tr");
+      tr.insertCell().textContent = label;
+      for (const [field, digits] of [["temporal_std", 3], ["rms", 3], ["offset_share", 3]]) {
+        const cell = tr.insertCell();
+        cell.className = "num";
+        cell.textContent = fixed(diag[key][field], digits);
+      }
+      return tr;
+    }));
+    const slots = [0, 1, 2, 3].map(i => "SPK" + i + " std " + fixed(diag.prob_std?.[i], 3)
+      + " · aktif " + fixed(100 * (diag.pred_active?.[i] ?? NaN), 0) + "%"
+      + (diag.target_active ? " (label " + fixed(100 * diag.target_active[i], 0) + "%)" : ""));
+    $("slots").textContent = [
+      update.head_frozen ? "Head beku (warmup adapter)" : "Head ikut dilatih",
+      "LR ×" + fixed(update.lr_factor, 2), "grad norm " + fixed(update.grad_norm, 2),
+      "ReLU hidup " + fixed(100 * (diag.hidden_alive ?? NaN), 0) + "%",
+      ...slots
+    ].join(" · ");
   }
 
   async function refresh() {
@@ -251,7 +298,8 @@
   $("config").onsubmit = async event => {
     event.preventDefault();
     const query = new URLSearchParams(Object.fromEntries(
-      ["mode", "source", "variant", "updates", "accumulation", "seed"].map(id => [id, $(id).value])
+      ["mode", "source", "variant", "updates", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates"]
+        .map(id => [id, $(id).value]).filter(([, value]) => value !== "")
     ));
     pending = true;
     render();

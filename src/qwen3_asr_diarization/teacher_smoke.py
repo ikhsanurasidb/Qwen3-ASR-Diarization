@@ -618,7 +618,14 @@ class TeacherSmoke:
         updates: int,
         accumulation: int,
         seed: int,
+        freeze_updates: int = 100,
+        warmup_updates: int = 50,
+        total_updates: int | None = None,
     ) -> dict[str, Any]:
+        # Store the effective schedule horizon so a resume can pass exactly the same one.
+        total_updates = total_updates or updates
+        if min(freeze_updates, warmup_updates) < 0 or total_updates < 1:
+            raise ValueError("Jadwal training tidak valid.")
         with self.lock:
             self.require_idle()
             if self.missing_models("training"):
@@ -664,6 +671,11 @@ class TeacherSmoke:
                     parent["accumulation"],
                     parent["seed"],
                 )
+                # The schedule belongs to the checkpoint; runs before recipe v3 have none and
+                # the trainer refuses to resume them with a clear message.
+                freeze_updates = parent.get("freeze_updates", freeze_updates)
+                warmup_updates = parent.get("warmup_updates", warmup_updates)
+                total_updates = parent.get("total_updates", total_updates)
             destination = self.runs / f"training-{episode}-{uuid4().hex[:12]}"
             destination.mkdir(parents=True, exist_ok=False)
             if mode == "teacher-corpus":
@@ -700,6 +712,9 @@ class TeacherSmoke:
                     "updates": updates,
                     "accumulation": accumulation,
                     "seed": seed,
+                    "freeze_updates": freeze_updates,
+                    "warmup_updates": warmup_updates,
+                    "total_updates": total_updates,
                 },
             )
 
@@ -870,6 +885,18 @@ class TeacherSmoke:
                 str(state["accumulation"]),
                 "--seed",
                 str(state["seed"]),
+                *(
+                    (
+                        "--freeze-updates",
+                        str(state["freeze_updates"]),
+                        "--warmup-updates",
+                        str(state["warmup_updates"]),
+                        "--total-updates",
+                        str(state["total_updates"]),
+                    )
+                    if "total_updates" in state
+                    else ()
+                ),
                 "--teacher-labels",
                 "--update-report",
                 str(path / "updates.jsonl"),
