@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
@@ -244,51 +245,70 @@ class IngestQueue:
                 self.update(episode, "failed", detail=str(exc)[:500])
 
     def download(self, episode: str, video: str) -> Path:
-        from yt_dlp import YoutubeDL
-
-        self.raw.mkdir(parents=True, exist_ok=True)
-        finished: Path | None = None
         last_progress = 0.0
 
-        def progress(event: dict[str, Any]) -> None:
-            nonlocal finished, last_progress
-            if event["status"] == "finished":
-                finished = Path(event["filename"])
-            if event["status"] == "downloading" and time.monotonic() - last_progress >= 1:
-                total = event.get("total_bytes") or event.get("total_bytes_estimate")
-                received = event.get("downloaded_bytes", 0)
-                percent = min(100, 100 * received / total) if total else None
+        def progress(percent: float | None, received: int) -> None:
+            nonlocal last_progress
+            if time.monotonic() - last_progress >= 1:
                 self.update(episode, "downloading", percent, f"{received / 1048576:.1f} MiB")
                 last_progress = time.monotonic()
 
-        with tempfile.TemporaryDirectory() as directory:
-            jar = Path(directory) / "cookies.txt"
-            # yt-dlp may update its cookie jar. Keep the configured file untouched.
-            shutil.copyfile(self.cookies, jar)
-            options = {
-                "cookiefile": str(jar),
-                "format": "bestaudio",
-                "noplaylist": True,
-                "outtmpl": str(self.raw / f"{video}.%(ext)s"),
-                "quiet": True,
-                "noprogress": True,
-                "color": "never",
-                "progress_hooks": [progress],
-                "socket_timeout": 30,
-                "retries": 3,
-                "continuedl": True,
-                "overwrites": False,
-            }
-            if shutil.which("node"):
-                options["js_runtimes"] = {"deno": {}, "node": {}}
-            with YoutubeDL(options) as downloader:
-                info = downloader.extract_info(f"https://www.youtube.com/watch?v={video}")
-        if info.get("id") != video or info.get("vcodec") != "none":
-            raise ValueError("Hasil yt-dlp bukan stream audio dari video yang diminta.")
-        if finished is None:
-            paths = [item.get("filepath") for item in info.get("requested_downloads", [])]
-            if len(paths) == 1 and paths[0]:
-                finished = Path(paths[0])
-        if finished is None or finished.resolve().parent != self.raw or not finished.is_file():
-            raise ValueError("File audio hasil unduhan tidak ditemukan.")
-        return finished
+        return download_audio(video, self.raw, self.cookies, progress)[0]
+
+
+def download_audio(
+    video: str,
+    raw: Path,
+    cookies: Path,
+    progress: Callable[[float | None, int], None] | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Download the best audio-only stream of one video into raw/<video>.<ext>.
+
+    progress(percent, bytes) is called from yt-dlp's hook and may raise to abort.
+    """
+    from yt_dlp import YoutubeDL
+
+    raw.mkdir(parents=True, exist_ok=True)
+    raw = raw.resolve()
+    finished: Path | None = None
+
+    def hook(event: dict[str, Any]) -> None:
+        nonlocal finished
+        if event["status"] == "finished":
+            finished = Path(event["filename"])
+        if event["status"] == "downloading" and progress is not None:
+            total = event.get("total_bytes") or event.get("total_bytes_estimate")
+            received = event.get("downloaded_bytes", 0)
+            progress(min(100, 100 * received / total) if total else None, received)
+
+    with tempfile.TemporaryDirectory() as directory:
+        jar = Path(directory) / "cookies.txt"
+        # yt-dlp may update its cookie jar. Keep the configured file untouched.
+        shutil.copyfile(cookies, jar)
+        options = {
+            "cookiefile": str(jar),
+            "format": "bestaudio",
+            "noplaylist": True,
+            "outtmpl": str(raw / f"{video}.%(ext)s"),
+            "quiet": True,
+            "noprogress": True,
+            "color": "never",
+            "progress_hooks": [hook],
+            "socket_timeout": 30,
+            "retries": 3,
+            "continuedl": True,
+            "overwrites": False,
+        }
+        if shutil.which("node"):
+            options["js_runtimes"] = {"deno": {}, "node": {}}
+        with YoutubeDL(options) as downloader:
+            info = downloader.extract_info(f"https://www.youtube.com/watch?v={video}")
+    if info.get("id") != video or info.get("vcodec") != "none":
+        raise ValueError("Hasil yt-dlp bukan stream audio dari video yang diminta.")
+    if finished is None:
+        paths = [item.get("filepath") for item in info.get("requested_downloads", [])]
+        if len(paths) == 1 and paths[0]:
+            finished = Path(paths[0])
+    if finished is None or finished.resolve().parent != raw or not finished.is_file():
+        raise ValueError("File audio hasil unduhan tidak ditemukan.")
+    return finished, info
