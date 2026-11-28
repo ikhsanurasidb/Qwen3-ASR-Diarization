@@ -22,6 +22,13 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("--accumulation", type=int, default=1)
     train.add_argument("--seed", type=int, default=19)
     train.add_argument("--resume", action="store_true")
+    train.add_argument(
+        "--window-seconds",
+        type=int,
+        default=180,
+        help="Training window length, a multiple of 30 s, so the speaker cache is exercised.",
+    )
+    train.add_argument("--stride-seconds", type=int, default=90, help="A multiple of 30 s.")
     train.add_argument("--update-report", type=Path, help="Write saved optimizer updates to JSONL.")
     train.add_argument("--stop-file", type=Path, help="Stop after the current saved update.")
     train.add_argument(
@@ -189,6 +196,8 @@ def run_training_command(args: argparse.Namespace) -> int:
             seed=args.seed,
             resume=args.resume,
             teacher_labels=args.teacher_labels,
+            window_s=args.window_seconds,
+            stride_s=args.stride_seconds,
             report_update=report_update,
             stop_requested=(lambda: args.stop_file is not None and args.stop_file.is_file()),
         )

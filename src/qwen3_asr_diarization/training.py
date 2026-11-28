@@ -20,7 +20,7 @@ from qwen3_asr_diarization.contracts import (
     validate_episode_audio,
 )
 from qwen3_asr_diarization.feature_grid import qwen_intervals
-from qwen3_asr_diarization.grid import Frame, TrainingWindow, training_windows
+from qwen3_asr_diarization.grid import SAMPLE_RATE, Frame, TrainingWindow, training_windows
 from qwen3_asr_diarization.model_adapters import ASR, AudioBlock, Transcript, wav_blocks
 from qwen3_asr_diarization.shared_head import SharedHead, StreamConfig, build_head, grid_average
 
@@ -169,6 +169,8 @@ def train(
     seed: int,
     resume: bool,
     teacher_labels: bool = False,
+    window_s: int = 180,
+    stride_s: int = 90,
     report_update: Callable[[dict[str, Any]], None] | None = None,
     stop_requested: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
@@ -192,7 +194,14 @@ def train(
         episode_labels = [item for item in labels if item.episode_id == episode.episode_id]
         if not episode_labels:
             raise ContractError(f"missing annotations for {episode.episode_id}")
-        windows.extend(training_windows(episode, episode_labels))
+        windows.extend(
+            training_windows(
+                episode,
+                episode_labels,
+                window_samples=window_s * SAMPLE_RATE,
+                stride_samples=stride_s * SAMPLE_RATE,
+            )
+        )
     if not windows:
         raise ContractError("no nonempty training windows")
     random.Random(seed).shuffle(windows)
@@ -204,6 +213,8 @@ def train(
         "seed": seed,
         "accumulation": accumulation,
         "teacher_labels": teacher_labels,
+        "window_s": window_s,
+        "stride_s": stride_s,
         # Cache/FIFO embeddings keep gradients and NeMo reorders cached speakers in training.
         "head_recipe": "nemo-streaming-v2",
         "encoder_revision": encoder.revision,

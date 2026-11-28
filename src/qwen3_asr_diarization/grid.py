@@ -78,19 +78,33 @@ def _merge_activity(
 
 
 def training_windows(
-    episode: EpisodeRecord, intervals: Iterable[IntervalRecord]
+    episode: EpisodeRecord,
+    intervals: Iterable[IntervalRecord],
+    *,
+    window_samples: int = TRAIN_SAMPLES,
+    stride_samples: int = STRIDE_SAMPLES,
 ) -> Iterator[TrainingWindow]:
-    """Build independent windows and mask the padding after the valid audio."""
+    """Build independent windows and mask the padding after the valid audio.
+
+    Windows start on 30 s block boundaries so Qwen features match the inference blocking.
+    """
     if episode.split != "train" or episode.sample_rate_hz != SAMPLE_RATE or episode.channels != 1:
         raise ContractError("training windows require a train episode in mono 16 kHz format")
+    if (
+        window_samples <= 0
+        or stride_samples <= 0
+        or window_samples % STRIDE_SAMPLES
+        or stride_samples % STRIDE_SAMPLES
+    ):
+        raise ContractError("training window and stride must be positive multiples of 30 s")
     sample_count = round(episode.duration_s * SAMPLE_RATE)
     activity = _merge_activity(episode, intervals, sample_count)
     if len(activity) > 4:
         raise ContractError(f"episode {episode.episode_id} exceeds four active speakers")
 
     cursors = dict.fromkeys(activity, 0)
-    for offset in range(0, sample_count, STRIDE_SAMPLES):
-        valid_samples = min(TRAIN_SAMPLES, sample_count - offset)
+    for offset in range(0, sample_count, stride_samples):
+        valid_samples = min(window_samples, sample_count - offset)
         end = offset + valid_samples
         active: dict[str, list[Frame]] = {}
         for speaker, spans in activity.items():
@@ -113,7 +127,7 @@ def training_windows(
             ),
         )
         slots: tuple[str | None, ...] = (*ordered, *([None] * (4 - len(ordered))))
-        frame_count = TRAIN_SAMPLES // FRAME_SAMPLES
+        frame_count = window_samples // FRAME_SAMPLES
         targets = [[0] * 4 for _ in range(frame_count)]
         for slot, speaker in enumerate(ordered):
             spans = active[speaker]

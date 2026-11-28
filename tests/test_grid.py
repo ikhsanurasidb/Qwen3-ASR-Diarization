@@ -42,3 +42,17 @@ class GridTests(unittest.TestCase):
             self.assertEqual(frames[0].start_sample, 0)
             self.assertEqual(frames[-1].end_sample, sample_count)
             self.assertTrue(all(a.end_sample == b.start_sample for a, b in pairwise(frames)))
+
+    def test_long_windows_follow_block_boundaries(self) -> None:
+        from qwen3_asr_diarization.contracts import ContractError
+
+        episode = replace(load_manifest(FIXTURE)[0], duration_s=200.0)
+        windows = list(
+            training_windows(episode, [], window_samples=180 * 16000, stride_samples=90 * 16000)
+        )
+        self.assertEqual([w.offset_sample for w in windows], [0, 90 * 16000, 180 * 16000])
+        self.assertEqual([len(w.targets) for w in windows], [2250] * 3)
+        self.assertEqual(sum(windows[1].mask), 1375)
+        for window, stride in ((45 * 16000, 30 * 16000), (60 * 16000, 45 * 16000)):
+            with self.assertRaisesRegex(ContractError, "multiples of 30 s"):
+                list(training_windows(episode, [], window_samples=window, stride_samples=stride))
