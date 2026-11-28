@@ -24,6 +24,7 @@ from qwen3_asr_diarization.contracts import (
 )
 from qwen3_asr_diarization.experiment_cli import (
     add_experiment_commands,
+    run_cache_command,
     run_inference_command,
     run_training_command,
 )
@@ -226,6 +227,8 @@ def main() -> int:
         return run_inference_command(args)
     if args.command == "train-head":
         return run_training_command(args)
+    if args.command == "cache-features":
+        return run_cache_command(args)
     if args.command == "teacher-draft":
         return run_teacher_command(args)
     if args.command == "teacher-labels":

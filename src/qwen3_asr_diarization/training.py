@@ -68,6 +68,10 @@ class FixtureEncoder:
     def __init__(self, device: str = "cpu") -> None:
         self.device = device
 
+    def encode(self, block: AudioBlock, layers=()) -> Transcript:
+        source = self.transcribe(block, layers)
+        return replace(source, text="", raw_text="")
+
     def transcribe(self, block: AudioBlock, feature_layers=()) -> Transcript:
         mel = max(1, (len(block.samples) + 159) // 160)
         positions = (mel // 100) * 13 + ((mel % 100) + 7) // 8

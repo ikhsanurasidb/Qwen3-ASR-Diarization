@@ -3,6 +3,7 @@
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 from qwen3_asr_diarization.contracts import ContractError
@@ -32,6 +33,28 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("--qwen", type=Path)
     train.add_argument("--qwen-revision")
     train.add_argument("--nemo", type=Path)
+
+    cache = commands.add_parser(
+        "cache-features",
+        help="Encode train/dev episodes once and store Qwen features on the 80 ms grid.",
+    )
+    cache.add_argument("manifest", type=Path)
+    cache.add_argument("cache_root", type=Path)
+    cache.add_argument("--audio-root", type=Path, required=True)
+    cache.add_argument("--splits", nargs="+", choices=("train", "dev"), default=["train", "dev"])
+    cache.add_argument("--episodes", nargs="+", help="Only these episode IDs (layer-probe subset).")
+    cache.add_argument(
+        "--layers",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Qwen audio blocks 1-24; default 8 12 14 16 20 24.",
+    )
+    cache.add_argument("--fixture", action="store_true")
+    cache.add_argument("--device", default=None)
+    cache.add_argument("--dtype", choices=("float32", "float16", "bfloat16"), default=None)
+    cache.add_argument("--qwen", type=Path)
+    cache.add_argument("--qwen-revision")
 
     inference = commands.add_parser(
         "infer-episode", help="Write predictions from one normalized WAV."
@@ -64,6 +87,66 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     matrix.add_argument("--config", type=Path, required=True)
     matrix.add_argument("--warmup", help="ID of a non-test warm-up episode outside the matrix.")
     matrix.add_argument("--repeats", type=int, default=1)
+
+
+def run_cache_command(args: argparse.Namespace) -> int:
+    try:
+        from qwen3_asr_diarization.contracts import load_manifest
+        from qwen3_asr_diarization.feature_cache import build_episode_cache
+        from qwen3_asr_diarization.model_adapters import FEATURE_LAYERS, FeatureEncoder
+        from qwen3_asr_diarization.training import FixtureEncoder
+
+        device = args.device or ("cpu" if args.fixture else "cuda:0")
+        dtype = args.dtype or ("float32" if args.fixture else "bfloat16")
+        layers = tuple(args.layers or FEATURE_LAYERS)
+        episodes = [ep for ep in load_manifest(args.manifest) if ep.split in args.splits]
+        if args.episodes:
+            unknown = set(args.episodes) - {ep.episode_id for ep in episodes}
+            if unknown:
+                raise ContractError(f"episodes not in the selected splits: {sorted(unknown)}")
+            episodes = [ep for ep in episodes if ep.episode_id in args.episodes]
+        if not episodes:
+            raise ContractError("no episodes to cache")
+        encoder: FeatureEncoder
+        if args.fixture:
+            if args.qwen or args.qwen_revision or dtype != "float32":
+                raise ContractError("fixture mode uses synthetic float32 features without weights")
+            encoder = FixtureEncoder(device)
+        else:
+            if not args.qwen or not args.qwen_revision:
+                raise ContractError("provide --qwen and --qwen-revision")
+            encoder = load_qwen(args.qwen, args.qwen_revision, device, dtype)
+        started = time.monotonic()
+        for number, episode in enumerate(episodes, start=1):
+            began = time.monotonic()
+            metadata, built = build_episode_cache(
+                encoder,
+                episode,
+                audio_root=args.audio_root,
+                cache_root=args.cache_root,
+                layers=layers,
+                encoder_dtype=dtype,
+                device=device,
+            )
+            print(
+                json.dumps(
+                    {
+                        "episode": episode.episode_id,
+                        "index": f"{number}/{len(episodes)}",
+                        "split": episode.split,
+                        "frames": metadata["frames"],
+                        "built": built,
+                        "seconds": round(time.monotonic() - began, 1),
+                        "layer_stats": metadata.get("layer_stats"),
+                    }
+                ),
+                flush=True,
+            )
+        print(json.dumps({"episodes": len(episodes), "seconds": time.monotonic() - started}))
+    except (OSError, ValueError, RuntimeError, ImportError) as exc:
+        print(f"cache-features: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def run_training_command(args: argparse.Namespace) -> int:

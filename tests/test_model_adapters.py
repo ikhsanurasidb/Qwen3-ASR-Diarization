@@ -54,6 +54,7 @@ class Processor:
 
         return Batch(
             input_ids=Array((1, 7)),
+            input_features=Array((1, 128, 100)),
             feature_attention_mask=SimpleNamespace(sum=lambda: SimpleNamespace(item=lambda: 100)),
         )
 
@@ -129,6 +130,39 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(shared.valid_mel_frames, 100)
         self.assertEqual(set(shared.features), {14, 24})
         self.assertFalse(encoder.callbacks or any(layer.callbacks for layer in encoder.layers))
+
+    def test_encode_runs_only_the_audio_tower_with_the_generate_layout(self) -> None:
+        encoder = Hooks()
+        encoder.layers = [Hooks() for _ in range(24)]
+        features = {}
+
+        def forward(input_features, *, feature_attention_mask):
+            self.assertEqual(input_features.shape, (1, 128, 100))
+            self.assertEqual(feature_attention_mask.sum().item(), 100)
+            for index, layer in enumerate(encoder.layers, start=1):
+                features[index] = Array((13, 1024))
+                layer.emit((features[index],))
+            encoder.emit(SimpleNamespace(last_hidden_state=Array((13, 2048))))
+
+        def generate(**_kwargs):
+            raise AssertionError("encode() must not decode text")
+
+        model = SimpleNamespace(
+            thinker=SimpleNamespace(audio_tower=encoder, get_audio_features=forward),
+            device="cpu",
+            dtype="float32",
+            generate=generate,
+        )
+        adapter = QwenTransformers(model, Processor(), "fixture", list, lambda raw, **_: raw)
+        result = adapter.encode(AudioBlock(0, [0.0] * 16000), (3, 14, 24))
+        self.assertEqual((result.text, result.token_ids), ("", ()))
+        self.assertEqual((result.valid_positions, result.valid_mel_frames), (13, 100))
+        self.assertEqual(result.encoder_calls, 1)
+        self.assertIs(result.features[3], features[3])
+        self.assertEqual(set(result.features), {3, 14, 24})
+        self.assertFalse(encoder.callbacks or any(layer.callbacks for layer in encoder.layers))
+        with self.assertRaisesRegex(ContractError, "unique members"):
+            adapter.encode(AudioBlock(0, [0.0] * 16000), (0,))
 
     def test_alignment_recovers_episode_time_and_preserves_failed_words(self) -> None:
         def align(_audio, words, **_kwargs):

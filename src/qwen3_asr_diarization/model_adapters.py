@@ -108,6 +108,12 @@ class ASR(Protocol):
     def transcribe(self, block: AudioBlock, feature_layers: Sequence[int] = ()) -> Transcript: ...
 
 
+class FeatureEncoder(Protocol):
+    revision: str
+
+    def encode(self, block: AudioBlock, layers: Sequence[int]) -> Transcript: ...
+
+
 class Aligner(Protocol):
     revision: str
 
@@ -142,15 +148,13 @@ class QwenTransformers:
         self.language = language
         self.max_new_tokens = max_new_tokens
 
-    def transcribe(self, block: AudioBlock, feature_layers: Sequence[int] = ()) -> Transcript:
-        if len(set(feature_layers)) != len(feature_layers) or any(
-            layer not in FEATURE_LAYERS for layer in feature_layers
-        ):
-            raise ContractError(f"feature layers must be unique members of {FEATURE_LAYERS}")
+    def _encoder(self) -> Any:
         encoder = self.model.thinker.audio_tower
         if len(encoder.layers) != 24:
             raise ContractError("expected a Qwen 1.7B audio encoder with 24 blocks")
+        return encoder
 
+    def _inputs(self, block: AudioBlock) -> Any:
         prompt = (
             self.processor.apply_chat_template(
                 [
@@ -162,7 +166,7 @@ class QwenTransformers:
             )
             + f"language {self.language}<asr_text>"
         )
-        inputs = (
+        return (
             self.processor(
                 text=[prompt],
                 audio=[self.prepare_waveform(block.samples)],
@@ -172,7 +176,14 @@ class QwenTransformers:
             .to(self.model.device)
             .to(self.model.dtype)
         )
-        valid_mel = int(inputs["feature_attention_mask"].sum().item())
+
+    def _observe(
+        self, layers: Sequence[int], allowed: Sequence[int], run: Callable[[], Any]
+    ) -> tuple[Any, dict[int, Any], int]:
+        """Run once with layer hooks and check the packed T x 1024 layout of every capture."""
+        if len(set(layers)) != len(layers) or any(layer not in allowed for layer in layers):
+            raise ContractError(f"feature layers must be unique members of {tuple(allowed)}")
+        encoder = self._encoder()
         captures: dict[int, Any] = {}
         calls: list[Any] = []
 
@@ -191,13 +202,9 @@ class QwenTransformers:
         hooks = []
         try:
             hooks.append(encoder.register_forward_hook(observe_encoder))
-            for layer in feature_layers:
+            for layer in layers:
                 hooks.append(encoder.layers[layer - 1].register_forward_hook(observe_layer(layer)))
-            generated = self.model.generate(
-                **inputs,
-                max_new_tokens=self.max_new_tokens,
-                do_sample=False,
-            )
+            result = run()
         finally:
             for hook in hooks:
                 hook.remove()
@@ -209,12 +216,47 @@ class QwenTransformers:
             positions <= 0
             or any(
                 tuple(captures[layer].shape) != (positions, 1024)
-                for layer in feature_layers
+                for layer in layers
                 if layer in captures
             )
-            or captures.keys() != set(feature_layers)
+            or captures.keys() != set(layers)
         ):
             raise ContractError("Qwen layer output must match valid T x 1024 packed positions")
+        return result, captures, positions
+
+    def encode(self, block: AudioBlock, layers: Sequence[int]) -> Transcript:
+        """Run only the audio tower, with the same processor call and mel mask as transcribe().
+
+        The thinker's own feature path packs the valid mel frames exactly as generate() does,
+        so the captured rows and the 80 ms time map match the ASR call. Text fields stay empty.
+        """
+        inputs = self._inputs(block)
+        valid_mel = int(inputs["feature_attention_mask"].sum().item())
+        thinker = self.model.thinker
+        if not callable(getattr(thinker, "get_audio_features", None)):
+            raise ContractError("Qwen thinker does not expose get_audio_features for encode()")
+
+        # load_qwen freezes every parameter, so this forward builds no autograd graph.
+        _, captures, positions = self._observe(
+            layers,
+            range(1, 25),
+            lambda: thinker.get_audio_features(
+                inputs["input_features"],
+                feature_attention_mask=inputs["feature_attention_mask"],
+            ),
+        )
+        return Transcript("", "", (), captures, positions, valid_mel, 1)
+
+    def transcribe(self, block: AudioBlock, feature_layers: Sequence[int] = ()) -> Transcript:
+        inputs = self._inputs(block)
+        valid_mel = int(inputs["feature_attention_mask"].sum().item())
+        generated, captures, positions = self._observe(
+            feature_layers,
+            FEATURE_LAYERS,
+            lambda: self.model.generate(
+                **inputs, max_new_tokens=self.max_new_tokens, do_sample=False
+            ),
+        )
         tokens = generated.sequences[:, inputs["input_ids"].shape[1] :]
         (raw,) = self.processor.batch_decode(
             tokens,
