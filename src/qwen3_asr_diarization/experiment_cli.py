@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from qwen3_asr_diarization.contracts import ContractError
-from qwen3_asr_diarization.model_adapters import ASR
+from qwen3_asr_diarization.model_adapters import FeatureEncoder
 from qwen3_asr_diarization.model_runtime import load_qwen
 
 
@@ -100,7 +100,7 @@ def run_cache_command(args: argparse.Namespace) -> int:
     try:
         from qwen3_asr_diarization.contracts import load_manifest
         from qwen3_asr_diarization.feature_cache import build_episode_cache
-        from qwen3_asr_diarization.model_adapters import FEATURE_LAYERS, FeatureEncoder
+        from qwen3_asr_diarization.model_adapters import FEATURE_LAYERS
         from qwen3_asr_diarization.training import FixtureEncoder
 
         device = args.device or ("cpu" if args.fixture else "cuda:0")
@@ -171,7 +171,7 @@ def run_training_command(args: argparse.Namespace) -> int:
 
         if update_report is not None:
             update_report.touch(exist_ok=False)
-        encoder: ASR
+        encoder: FeatureEncoder
         if args.fixture:
             if args.nemo or args.qwen or args.qwen_revision or dtype != "float32":
                 raise ContractError("fixture mode uses synthetic float32 features without weights")

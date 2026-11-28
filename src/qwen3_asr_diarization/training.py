@@ -21,7 +21,7 @@ from qwen3_asr_diarization.contracts import (
 )
 from qwen3_asr_diarization.feature_grid import qwen_intervals
 from qwen3_asr_diarization.grid import SAMPLE_RATE, Frame, TrainingWindow, training_windows
-from qwen3_asr_diarization.model_adapters import ASR, AudioBlock, Transcript, wav_blocks
+from qwen3_asr_diarization.model_adapters import AudioBlock, FeatureEncoder, Transcript, wav_blocks
 from qwen3_asr_diarization.shared_head import SharedHead, StreamConfig, build_head, grid_average
 
 VARIANTS = {"block14": (14,), "block24": (24,), "weighted": (8, 12, 16, 20, 24)}
@@ -100,12 +100,15 @@ class FixtureEncoder:
         )
 
 
-def window_grid(model: TrainableDiarizer, encoder: ASR, wav: Path, start: int, end: int) -> Tensor:
+def window_grid(
+    model: TrainableDiarizer, encoder: FeatureEncoder, wav: Path, start: int, end: int
+) -> Tensor:
     features = []
     spans = []
     for block in wav_blocks(wav, start=start, end=end):
+        # Training only needs encoder activations; skip Qwen's autoregressive text decoder.
         with torch.no_grad():
-            source = encoder.transcribe(block, model.representation.layers)
+            source = encoder.encode(block, model.representation.layers)
         mixed, positions = model.encode_block(block, source)
         features.append(mixed)
         spans.extend(positions)
@@ -158,7 +161,7 @@ def train(
     intervals: Path,
     audio_root: Path,
     checkpoint: Path,
-    encoder: ASR,
+    encoder: FeatureEncoder,
     variant: str,
     device: str,
     dtype: str,
