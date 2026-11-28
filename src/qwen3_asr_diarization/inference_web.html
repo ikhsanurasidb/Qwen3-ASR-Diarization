@@ -22,7 +22,8 @@
   label:first-child { grid-column: 1 / -1 }
   label[hidden], section[hidden] { display: none }
   .check { display: flex; gap: .5rem; align-items: center; min-height: 36px }
-  select, input[type=number], button { font: inherit; min-height: 36px; width: 100%; min-width: 0; border: 1px solid #b9cbe0; border-radius: .4rem; padding: .3rem .6rem; color: #213650; background: white }
+  .warn { color: #8a4b00 }
+  select, input[type=number], input[type=url], button { font: inherit; min-height: 36px; width: 100%; min-width: 0; border: 1px solid #b9cbe0; border-radius: .4rem; padding: .3rem .6rem; color: #213650; background: white }
   select { text-overflow: ellipsis }
   button { width: auto; cursor: pointer; white-space: nowrap }
   button:disabled { opacity: .5; cursor: default }
@@ -41,10 +42,19 @@
 <main class="wrap">
   <section aria-labelledby="config-title">
     <h2 id="config-title">Jalankan inference</h2>
-    <p class="muted">Episode train lokal · Scicom alignment · CUDA 0 · BF16</p>
+    <p class="muted">Episode inventaris (test/dev/train) atau link YouTube · Scicom alignment · CUDA 0 · BF16</p>
     <form id="config">
-      <label>Episode
-        <select id="episode" required><option value="">Memuat…</option></select>
+      <label>Sumber audio
+        <select id="source">
+          <option value="episode">Episode inventaris</option>
+          <option value="youtube">Link YouTube</option>
+        </select>
+      </label>
+      <label id="episode-field">Episode
+        <select id="episode"><option value="">Memuat…</option></select>
+      </label>
+      <label id="url-field" hidden>Link YouTube
+        <input id="url" type="url" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
       </label>
       <label>Mode
         <select id="mode">
@@ -69,14 +79,15 @@
       <label id="fifo-field" class="check"><input id="fifo" type="checkbox"> FIFO saja</label>
       <div><button id="start" class="primary" disabled>Jalankan</button></div>
     </form>
+    <p id="warn" class="warn"></p>
     <p id="hint" class="muted"></p>
     <p id="message" role="status"></p>
   </section>
   <section aria-labelledby="history-title">
     <h2 id="history-title">Riwayat inference</h2>
     <div class="scroll"><table>
-      <thead><tr><th>Episode</th><th>Mode</th><th>Status</th><th>Waktu proses</th><th>Aksi</th></tr></thead>
-      <tbody id="runs"><tr><td colspan="5">Belum ada run.</td></tr></tbody>
+      <thead><tr><th>Episode</th><th>Split</th><th>Mode</th><th>Status</th><th>Waktu proses</th><th>Aksi</th></tr></thead>
+      <tbody id="runs"><tr><td colspan="6">Belum ada run.</td></tr></tbody>
     </table></div>
   </section>
   <section id="details" hidden aria-labelledby="detail-title">
@@ -91,7 +102,9 @@
 <script>
   const $ = id => document.getElementById(id);
   const modes = {untrained: "Shared tanpa training", checkpoint: "Shared dengan checkpoint", modular: "Modular"};
-  const statuses = {inference: "Berjalan", complete: "Selesai", failed: "Gagal", interrupted: "Terhenti"};
+  const statuses = {downloading: "Mengunduh", inference: "Berjalan", complete: "Selesai", failed: "Gagal", interrupted: "Terhenti"};
+  const splitOrder = {test: 0, dev: 1, train: 2};
+  const youtubeId = /^https:\/\/(?:(?:www\.|m\.)?youtube\.com\/watch\?(?:.*&)?v=|youtu\.be\/)[A-Za-z0-9_-]{11}(?:[&?#].*)?$/;
   let state, selectedRun;
   let pending = false;
   let optionsKey = "";
@@ -112,27 +125,39 @@
 
   function renderForm() {
     if (!state) return;
-    const {episodes, checkpoints, gpu_busy, missing_models} = state;
+    const {episodes, checkpoints, gpu_busy, missing_models, youtube_ready} = state;
     const key = JSON.stringify([episodes, checkpoints]);
     if (key !== optionsKey) {
       optionsKey = key;
-      populate("episode", "Pilih episode train", episodes.map(ep => [
-        ep.id, ep.id + " · " + ep.title + " · " + duration(ep.duration_s)
-      ]), "EP148");
+      const sorted = [...episodes].sort((a, b) =>
+        (splitOrder[a.split] ?? 9) - (splitOrder[b.split] ?? 9) || a.id.localeCompare(b.id));
+      populate("episode", "Pilih episode", sorted.map(ep => [
+        ep.id, "[" + ep.split + "] " + ep.id + " · " + ep.title + " · " + duration(ep.duration_s)
+      ]), sorted[0]?.id);
       populate("checkpoint", "Pilih checkpoint", checkpoints.map(path => [path, path]));
     }
+    const youtube = $("source").value === "youtube";
+    $("episode-field").hidden = youtube;
+    $("url-field").hidden = !youtube;
+    const chosen = episodes.find(ep => ep.id === $("episode").value);
     const mode = $("mode").value;
     $("variant-field").hidden = mode !== "untrained";
     $("checkpoint-field").hidden = mode !== "checkpoint";
     $("fifo-field").hidden = mode === "modular";
     $("threshold-field").hidden = mode === "modular";
     $("threshold").disabled = mode === "modular";
-    $("start").disabled = pending || gpu_busy || !!missing_models.length || !$("episode").value
+    $("start").disabled = pending || gpu_busy || !!missing_models.length
+      || (youtube ? !youtube_ready || !youtubeId.test($("url").value.trim()) : !$("episode").value)
       || (mode === "checkpoint" && !$("checkpoint").value);
+    $("warn").textContent = !youtube && chosen?.split === "train"
+      ? "Episode train ikut dipakai saat training, jadi hasilnya bias. Untuk evaluasi pakai episode dev atau test."
+      : "";
     $("hint").textContent = [
+      youtube && !youtube_ready ? "Link YouTube butuh data/private/youtube-cookies.txt, yt-dlp dan FFmpeg." : "",
+      youtube ? "Audio diunduh dulu (status Mengunduh), lalu inference berjalan. Link yang sudah ada di inventaris memakai WAV yang sudah di-ingest." : "",
       mode === "untrained" ? "Adapter belum terlatih. Gunakan untuk menguji alur inferensi." : "",
       mode === "checkpoint" && !checkpoints.length ? "Belum ada checkpoint .pt di runs/." : "",
-      !episodes.length ? "Belum ada episode train dengan WAV dan receipt." : "",
+      !youtube && !episodes.length ? "Belum ada episode dengan WAV dan receipt. Ingest dulu di halaman Ingest YouTube." : "",
       missing_models.length ? "Model lokal belum ditemukan: " + missing_models.join(", ") : "",
       gpu_busy ? "Worker GPU sedang berjalan. Halaman bisa dimuat ulang." : ""
     ].filter(Boolean).join(" ");
@@ -145,9 +170,11 @@
       $("runs").replaceChildren(...state.runs.map(run => {
         const tr = document.createElement("tr");
         tr.insertCell().textContent = run.episode_id + " · " + run.title;
+        tr.insertCell().textContent = run.split ?? "train";
         const cache = run.mode === "modular" ? "" : run.fifo_only ? " · FIFO saja" : " · FIFO + speaker cache";
         tr.insertCell().textContent = modes[run.mode] + (run.variant ? " · " + run.variant : "") + cache;
-        tr.insertCell().textContent = statuses[run.status];
+        tr.insertCell().textContent = (statuses[run.status] ?? run.status)
+          + (run.status === "downloading" && run.progress != null ? " " + run.progress + "%" : "");
         tr.insertCell().dataset.elapsed = run.run_id;
         const button = document.createElement("button");
         button.type = "button";
@@ -205,10 +232,13 @@
   }
 
   $("config").onchange = renderForm;
+  $("url").oninput = renderForm;
   $("config").onsubmit = async event => {
     event.preventDefault();
     const mode = $("mode").value;
-    const query = new URLSearchParams({episode_id: $("episode").value, mode});
+    const youtube = $("source").value === "youtube";
+    const query = new URLSearchParams(youtube ? {url: $("url").value.trim(), mode}
+      : {episode_id: $("episode").value, mode});
     if (mode !== "modular") {
       query.set("threshold", $("threshold").value);
       query.set("fifo_only", String($("fifo").checked));
@@ -218,13 +248,13 @@
     pending = true;
     renderForm();
     try {
-      const response = await fetch("/api/inference?" + query, {
+      const response = await fetch((youtube ? "/api/inference/youtube?" : "/api/inference?") + query, {
         method: "POST", headers: {"X-Ingest-UI": "1"}
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail);
       selectedRun = result.run_id;
-      $("message").textContent = "Inference dimulai.";
+      $("message").textContent = youtube ? "Audio diunduh, inference menyusul." : "Inference dimulai.";
       await refresh();
     } catch (error) {
       showError(error);

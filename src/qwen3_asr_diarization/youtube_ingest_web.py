@@ -24,7 +24,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from qwen3_asr_diarization.annotation_web import create_app as create_editor
 from qwen3_asr_diarization.annotation_web import create_inference_viewer
-from qwen3_asr_diarization.teacher_smoke import ACTIVE_STATUSES, TeacherSmoke
+from qwen3_asr_diarization.teacher_smoke import ACTIVE_STATUSES, INFERENCE_SPLITS, TeacherSmoke
 from qwen3_asr_diarization.youtube_ingest import IngestQueue, inspect_inventory
 
 PREDICTION_FILES = (
@@ -82,10 +82,15 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     def gpu_busy() -> bool:
         return teacher.worker is not None and teacher.worker.is_alive()
 
-    def available_episodes() -> list[dict[str, Any]]:
+    def available_episodes(splits: frozenset[str] = frozenset({"train"})) -> list[dict[str, Any]]:
         return [
-            {"id": episode, "title": item["title"], "duration_s": item["record"]["duration_s"]}
-            for episode, item in teacher.episodes().items()
+            {
+                "id": episode,
+                "title": item["title"],
+                "split": item["split"],
+                "duration_s": item["record"]["duration_s"],
+            }
+            for episode, item in teacher.episodes(splits).items()
         ]
 
     @app.get("/", response_class=HTMLResponse)
@@ -216,7 +221,12 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     @app.get("/api/inference")
     def inference_status() -> dict[str, Any]:
         return {
-            "episodes": available_episodes(),
+            "episodes": available_episodes(INFERENCE_SPLITS),
+            "youtube_ready": (
+                teacher.cookies.is_file()
+                and find_spec("yt_dlp") is not None
+                and bool(shutil.which("ffmpeg"))
+            ),
             "checkpoints": list(teacher.checkpoints()),
             "runs": teacher.history("inference"),
             "gpu_busy": gpu_busy(),
@@ -238,6 +248,25 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
         try:
             return teacher.start_inference(
                 episode_id, mode, variant, checkpoint, fifo_only, threshold
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/inference/youtube")
+    def start_youtube_inference(
+        url: str,
+        mode: Literal["modular", "untrained", "checkpoint"] = "untrained",
+        variant: Literal["block14", "block24", "weighted"] = "block24",
+        checkpoint: str | None = None,
+        fifo_only: bool = False,
+        threshold: float = 0.5,
+        x_ingest_ui: str | None = Header(None),
+    ) -> dict[str, Any]:
+        if x_ingest_ui != "1":
+            raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
+        try:
+            return teacher.start_youtube_inference(
+                url, mode, variant, checkpoint, fifo_only, threshold
             )
         except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc

@@ -138,7 +138,12 @@ Indonesian. Each run records the selected backend in its metadata. For
 CLI runs, select Qwen3 with `--aligner qwen3 --qwen-aligner data/models/qwen-aligner --qwen-aligner-revision c7cbfc2048c462b0d63a45797104fc9db3ad62b7`.
 
 Open <http://127.0.0.1:8766/inference> to run `infer-episode` on one ingested
-train episode. Choose the modular Sortformer baseline, a shared head before
+episode from any split (test and dev are listed first; a train episode shows a
+bias warning because the head was trained on it), or paste a YouTube link. A
+link that matches an ingested inventory episode reuses its WAV. Any other link
+is downloaded with the same cookies as ingest, normalised into `data/wav16k/`,
+and run as an ad-hoc `YT-<video id>` episode that never enters the inventory,
+teacher drafts or training. Choose the modular Sortformer baseline, a shared head before
 training, or a shared head from a local `.pt` checkpoint under `runs/`.
 Shared modes expose the diarization threshold and FIFO-only ablation. The
 dashboard uses Scicom alignment and shares one GPU worker with Teacher Draft.

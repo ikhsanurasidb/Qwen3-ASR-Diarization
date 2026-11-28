@@ -13,6 +13,7 @@ import sys
 import time
 from dataclasses import asdict, replace
 from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
 from typing import Any
@@ -26,11 +27,18 @@ from qwen3_asr_diarization.contracts import (
     parse_episode_record,
     sha256_file,
 )
+from qwen3_asr_diarization.ingest import ingest_audio
 from qwen3_asr_diarization.model_runtime import QWEN_ALIGNER_REVISION
+from qwen3_asr_diarization.youtube_ingest import download_audio, inspect_inventory, youtube_id
 
 logger = logging.getLogger(__name__)
 RUN_ID = re.compile(r"(?:teacher-smoke|inference|training)-[A-Za-z0-9_-]+-[0-9a-f]{12}")
-ACTIVE_STATUSES = {"teacher", "importing", "inference", "training"}
+ACTIVE_STATUSES = {"teacher", "importing", "downloading", "inference", "training"}
+# Inference may read held-out episodes; teacher drafts and training stay on train.
+INFERENCE_SPLITS = frozenset({"train", "dev", "test"})
+# Ad-hoc YouTube audio has no gold speakers. The contract needs a split, and "test"
+# keeps it out of every training path (those read train rows of the inventory only).
+ADHOC_SLOTS = ("SPK0", "SPK1", "SPK2", "SPK3")
 QWEN_REVISION = "7278e1e70fe206f11671096ffdd38061171dd6e5"
 SCICOM_REVISION = "f5412415e8ab44c3ff29908b50c490cb2b1fadec"
 
@@ -57,6 +65,13 @@ def check_corpus_training(
     return len(episodes)
 
 
+def video_of(url: str) -> str | None:
+    try:
+        return youtube_id(url)
+    except ValueError:
+        return None
+
+
 class TeacherSmoke:
     def __init__(self, data: Path, runs: Path):
         self.data = data
@@ -66,6 +81,8 @@ class TeacherSmoke:
         self.qwen = models / "qwen"
         self.scicom = models / "scicom"
         self.qwen_aligner = models / "qwen-aligner"
+        self.cookies = data / "private" / "youtube-cookies.txt"
+        self.raw = data / "raw" / "youtube"
         self.nemo = models / "nemo" / "diar_streaming_sortformer_4spk-v2.1.nemo"
         self.lock = Lock()
         self.stop = Event()
@@ -95,7 +112,7 @@ class TeacherSmoke:
             paths.extend((self.scicom / "align.py", self.scicom / "model.safetensors"))
         return [str(path.relative_to(self.data)) for path in paths if not path.is_file()]
 
-    def episodes(self) -> dict[str, dict[str, Any]]:
+    def episodes(self, splits: frozenset[str] = frozenset({"train"})) -> dict[str, dict[str, Any]]:
         inventory = self.data / "inventory.csv"
         if not inventory.is_file():
             return {}
@@ -105,7 +122,7 @@ class TeacherSmoke:
                 episode = row.get("episode_id") or ""
                 if (
                     not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", episode)
-                    or row.get("proposed_split") != "train"
+                    or row.get("proposed_split") not in splits
                     or row.get("include_status") not in {"include", "included"}
                     or row.get("permission_status") != "confirmed"
                     or not row.get("permission_reference")
@@ -133,13 +150,15 @@ class TeacherSmoke:
                         show_id=row.get("show_id") or f"SMOKE_{episode}",
                         person_ids=people,
                         speaker_map={f"SPK{i}": person for i, person in enumerate(people)},
-                        split="train",
+                        split=row["proposed_split"],
                     )
                     parsed = parse_episode_record(record, 1)
                     wav = (self.audio / parsed.audio_path).resolve()
                     if wav.is_relative_to(self.audio) and wav.is_file():
                         episodes[episode] = {
                             "title": row.get("source_title") or episode,
+                            "split": row["proposed_split"],
+                            "video_id": video_of(row.get("source_url") or ""),
                             "record": record,
                         }
                 except (KeyError, TypeError, ValueError, OSError):
@@ -203,6 +222,23 @@ class TeacherSmoke:
             if path.is_file() and path.resolve().is_relative_to(self.runs)
         }
 
+    def inference_options(
+        self, mode: str, variant: str, checkpoint: str | None, fifo_only: bool, threshold: float
+    ) -> dict[str, Any]:
+        if not 0 <= threshold <= 1:
+            raise ValueError("Threshold harus di antara 0 dan 1.")
+        if mode == "checkpoint" and (not checkpoint or checkpoint not in self.checkpoints()):
+            raise ValueError("Pilih checkpoint .pt yang tersedia di runs/.")
+        return {
+            "aligner": "scicom",
+            "status": "inference",
+            "mode": mode,
+            "variant": variant if mode == "untrained" else None,
+            "checkpoint": checkpoint if mode == "checkpoint" else None,
+            "fifo_only": fifo_only if mode != "modular" else False,
+            "threshold": threshold,
+        }
+
     def start_inference(
         self,
         episode: str,
@@ -212,22 +248,71 @@ class TeacherSmoke:
         fifo_only: bool,
         threshold: float,
     ) -> dict[str, Any]:
-        if not 0 <= threshold <= 1:
-            raise ValueError("Threshold harus di antara 0 dan 1.")
-        if mode == "checkpoint" and (not checkpoint or checkpoint not in self.checkpoints()):
-            raise ValueError("Pilih checkpoint .pt yang tersedia di runs/.")
-        options = {
-            "aligner": "scicom",
-            "status": "inference",
-            "mode": mode,
-            "variant": variant if mode == "untrained" else None,
-            "checkpoint": checkpoint if mode == "checkpoint" else None,
-            "fifo_only": fifo_only if mode != "modular" else False,
-            "threshold": threshold,
-        }
-        return self.start_run(episode, options, "inference")
+        options = self.inference_options(mode, variant, checkpoint, fifo_only, threshold)
+        return self.start_run(episode, options, "inference", INFERENCE_SPLITS)
 
-    def start_run(self, episode: str, options: dict[str, Any], prefix: str) -> dict[str, Any]:
+    def start_youtube_inference(
+        self,
+        url: str,
+        mode: str,
+        variant: str,
+        checkpoint: str | None,
+        fifo_only: bool,
+        threshold: float,
+    ) -> dict[str, Any]:
+        """Run inference on a YouTube link; the audio is downloaded by the GPU worker."""
+        video = youtube_id(url.strip())
+        options = self.inference_options(mode, variant, checkpoint, fifo_only, threshold)
+        known = next(
+            (
+                (episode, item)
+                for episode, item in self.episodes(INFERENCE_SPLITS).items()
+                if item["video_id"] == video
+            ),
+            None,
+        )
+        if known is not None:
+            # Already ingested: reuse the inventory record so the split stays visible.
+            return self.start_run(known[0], options, "inference", INFERENCE_SPLITS)
+        inventory_split = None
+        if (self.data / "inventory.csv").is_file():
+            rows, _ = inspect_inventory(self.data / "inventory.csv")
+            inventory_split = next(
+                (row["split"] for row in rows if row["video_id"] == video and row["eligible"]),
+                None,
+            )
+        with self.lock:
+            self.require_idle()
+            if self.missing_models("scicom"):
+                raise ValueError("Snapshot model lokal belum lengkap.")
+            if not self.cookies.is_file():
+                raise ValueError("Unggah cookies YouTube ke data/private/youtube-cookies.txt.")
+            if find_spec("yt_dlp") is None or not shutil.which("ffmpeg"):
+                raise ValueError("yt-dlp atau FFmpeg belum terpasang.")
+            episode = f"YT-{video}"
+            path = self.runs / f"inference-{episode}-{uuid4().hex[:12]}"
+            path.mkdir(parents=True, exist_ok=False)
+            return self.launch(
+                path,
+                {
+                    "episode_id": episode,
+                    "title": f"YouTube {video}",
+                    "split": inventory_split or "youtube",
+                    "source_url": f"https://www.youtube.com/watch?v={video}",
+                    "video_id": video,
+                    **options,
+                    "status": "downloading",
+                    "progress": None,
+                },
+            )
+
+    def start_run(
+        self,
+        episode: str,
+        options: dict[str, Any],
+        prefix: str,
+        splits: frozenset[str] = frozenset({"train"}),
+    ) -> dict[str, Any]:
         with self.lock:
             self.require_idle()
             profile = (
@@ -237,18 +322,77 @@ class TeacherSmoke:
             )
             if self.missing_models(profile):
                 raise ValueError("Snapshot model lokal belum lengkap.")
-            item = self.episodes().get(episode)
+            item = self.episodes(splits).get(episode)
             if item is None:
-                raise ValueError("Episode train berizin dengan receipt WAV tidak ditemukan.")
+                raise ValueError(
+                    f"Episode {'/'.join(sorted(splits))} berizin dengan receipt WAV "
+                    "tidak ditemukan."
+                )
             path = self.prepare_episode_run(prefix, episode, item["record"])
             return self.launch(
                 path,
                 {
                     "episode_id": episode,
                     "title": item["title"],
+                    "split": item["split"],
                     **options,
                 },
             )
+
+    def fetch_youtube(self, path: Path, state: dict[str, Any]) -> None:
+        """Download and normalise ad-hoc YouTube audio, then write the run manifest."""
+        last = 0.0
+
+        def progress(percent: float | None, _received: int) -> None:
+            nonlocal last
+            if self.stop.is_set():
+                raise RuntimeError("Unduhan dihentikan saat server ditutup.")
+            if percent is not None and time.monotonic() - last >= 2:
+                state["progress"] = round(percent, 1)
+                self.save(path, state)
+                last = time.monotonic()
+
+        with (path / "inference.log").open("a", encoding="utf-8") as log:
+            log.write(f"Mengunduh audio {state['source_url']}\n")
+            try:
+                source, info = download_audio(state["video_id"], self.raw, self.cookies, progress)
+            except (OSError, RuntimeError, ValueError):
+                raise
+            except Exception as exc:  # yt-dlp raises its own DownloadError family.
+                raise RuntimeError(f"yt-dlp gagal: {exc}") from exc
+            log.write(f"Normalisasi {source.name} ke WAV 16 kHz mono\n")
+            receipt = ingest_audio(source, self.audio)
+            log.write(f"WAV {receipt.audio_path} · {receipt.duration_s:.1f} s\n")
+        people = [f"{state['episode_id']}-{slot}" for slot in ADHOC_SLOTS]
+        record = {
+            "episode_id": state["episode_id"],
+            "show_id": "ADHOC_YOUTUBE",
+            "split": "test",
+            "person_ids": people,
+            "speaker_map": dict(zip(ADHOC_SLOTS, people, strict=True)),
+            **{
+                key: getattr(receipt, key)
+                for key in (
+                    "audio_path",
+                    "audio_sha256",
+                    "duration_s",
+                    "sample_rate_hz",
+                    "channels",
+                    "sample_count",
+                )
+            },
+        }
+        parse_episode_record(record, 1)
+        (path / "manifest.jsonl").write_text(
+            json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        title = info.get("title")
+        state.update(
+            status="inference",
+            progress=100,
+            title=title[:200] if isinstance(title, str) and title else state["title"],
+        )
+        self.save(path, state)
 
     def require_idle(self) -> None:
         if self.stop.is_set() or (self.worker and self.worker.is_alive()):
@@ -729,6 +873,8 @@ class TeacherSmoke:
 
     def run(self, path: Path, state: dict[str, Any]) -> None:
         try:
+            if state["status"] == "downloading":
+                self.fetch_youtube(path, state)
             if state["status"] == "inference":
                 self.infer(path, state)
                 state["status"] = "complete"

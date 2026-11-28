@@ -167,8 +167,16 @@ Training. Editor anotasi dan viewer inferensi juga dibuka dari dashboard yang sa
 3. **Training (`/training`)**: mode *Teacher train-only* memakai semua draf teacher;
    progres, loss, VRAM dan log tampil langsung; tombol *Hentikan* menyimpan checkpoint
    sesudah update aktif.
-4. **Inference (`/inference`)**: jalankan checkpoint pada satu episode dan lihat hasilnya
-   di viewer.
+4. **Inference (`/inference`)**: pilih *Sumber audio*:
+   - *Episode inventaris*: semua split bisa dipilih, dengan test dan dev di atas. Untuk
+     evaluasi pakai **test/dev**. Episode train diberi peringatan bias karena head
+     sudah melihatnya saat training.
+   - *Link YouTube*: tempel link video. Kalau link-nya ada di inventaris dan sudah
+     di-ingest, WAV yang ada dipakai ulang. Kalau tidak, audio diunduh dulu (status
+     *Mengunduh*, perlu file cookies yang sama), lalu inference berjalan. Episode
+     `YT-<id>` ini tidak pernah masuk inventaris, teacher, atau training.
+
+   Hasilnya bisa dilihat di viewer.
 
 Satu GPU job berjalan pada satu waktu; halaman aman di-refresh atau ditutup.
 
