@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import random
+import time
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -21,22 +23,52 @@ from qwen3_asr_diarization.contracts import (
 )
 from qwen3_asr_diarization.feature_grid import qwen_intervals
 from qwen3_asr_diarization.grid import SAMPLE_RATE, Frame, TrainingWindow, training_windows
+from qwen3_asr_diarization.head_diagnostics import CollapseMonitor, capture_stages, spread
+from qwen3_asr_diarization.head_diagnostics import summarize as summarize_stages
 from qwen3_asr_diarization.model_adapters import AudioBlock, FeatureEncoder, Transcript, wav_blocks
 from qwen3_asr_diarization.shared_head import SharedHead, StreamConfig, build_head, grid_average
 
-VARIANTS = {"block14": (14,), "block24": (24,), "weighted": (8, 12, 16, 20, 24)}
+VARIANTS = {
+    "block08": (8,),
+    "block14": (14,),
+    "block24": (24,),
+    "weighted": (8, 12, 16, 20, 24),
+}
+HEAD_RECIPE = "nemo-streaming-v3"
+# Base learning rates; the schedule scales them. The pretrained head moves slowly so it is
+# not rewritten while the new adapter is still learning to feed it.
+LEARNING_RATES = {"adapter": 3e-4, "representation": 3e-4, "head": 5e-5}
+NORM_FLOOR = 0.05  # std floor, as a share of the layer's median std
 
 
 class Representation(nn.Module):
+    mean: Tensor
+    std: Tensor
+
     def __init__(self, variant: str) -> None:
         super().__init__()
         self.layers = VARIANTS[variant]
         self.weights = nn.Parameter(torch.zeros(len(self.layers))) if len(self.layers) > 1 else None
+        # Per-layer, per-channel standardisation measured on train features. Raw Qwen states
+        # carry large near-constant channels; without this the head's LayerNorms keep that
+        # offset and squash the frame-to-frame variation that holds speaker identity.
+        # Identity by default, which is also what checkpoints from older recipes used.
+        self.register_buffer("mean", torch.zeros(len(self.layers), 1024))
+        self.register_buffer("std", torch.ones(len(self.layers), 1024))
+
+    def set_statistics(self, mean: Tensor, std: Tensor) -> None:
+        if mean.shape != self.mean.shape or std.shape != self.std.shape:
+            raise ContractError("feature statistics do not match the variant's layers")
+        self.mean.copy_(mean)
+        self.std.copy_(std)
 
     def forward(self, block: Transcript) -> Tensor:
-        if block.features is None or set(block.features) != set(self.layers):
+        if block.features is None or not set(self.layers) <= set(block.features):
             raise ContractError("missing Qwen features for the selected variant")
-        values = [block.features[layer].detach().float() for layer in self.layers]
+        values = [
+            (block.features[layer].detach().float() - self.mean[index]) / self.std[index]
+            for index, layer in enumerate(self.layers)
+        ]
         if self.weights is None:
             return values[0]
         return (torch.stack(values) * self.weights.softmax(dim=0)[:, None, None]).sum(dim=0)
@@ -115,6 +147,81 @@ def window_grid(
     return grid_average(torch.cat(features), spans, start, end)[0]
 
 
+def layer_grids(
+    encoder: FeatureEncoder,
+    wav: Path,
+    start: int,
+    end: int,
+    layers: tuple[int, ...],
+    device: str,
+) -> dict[int, Tensor]:
+    """Raw (unnormalised) Qwen layers averaged onto the 80 ms grid for [start, end)."""
+    parts: dict[int, list[Tensor]] = {layer: [] for layer in layers}
+    spans = []
+    for block in wav_blocks(wav, start=start, end=end):
+        with torch.no_grad():
+            source = encoder.encode(block, layers)
+        if source.features is None or source.valid_mel_frames is None:
+            raise ContractError("encoder must return features and valid frame counts")
+        if source.valid_positions is None:
+            raise ContractError("encoder must return valid positions")
+        spans.extend(
+            qwen_intervals(
+                block.offset_sample,
+                len(block.samples),
+                source.valid_mel_frames,
+                source.valid_positions,
+            )
+        )
+        for layer in layers:
+            parts[layer].append(source.features[layer].to(device).float())
+    return {
+        layer: grid_average(torch.cat(values), spans, start, end)[0]
+        for layer, values in parts.items()
+    }
+
+
+def feature_statistics(
+    encoder: FeatureEncoder,
+    audio_root: Path,
+    windows: list[TrainingWindow],
+    layers: tuple[int, ...],
+    device: str,
+) -> tuple[Tensor, Tensor]:
+    """Per-layer channel mean and floored std over the given training windows."""
+    total = torch.zeros(len(layers), 1024, dtype=torch.float64, device=device)
+    squares = torch.zeros_like(total)
+    frames = 0
+    for window in windows:
+        first = window.offset_sample
+        grids = layer_grids(
+            encoder,
+            audio_root / window.audio_path,
+            first,
+            first + window.valid_samples,
+            layers,
+            device,
+        )
+        for index, layer in enumerate(layers):
+            values = grids[layer].double()
+            total[index] += values.sum(0)
+            squares[index] += values.square().sum(0)
+        frames += len(grids[layers[0]])
+    if not frames:
+        raise ContractError("no frames for feature statistics")
+    mean = total / frames
+    std = (squares / frames - mean.square()).clamp_min(0).sqrt()
+    floor = NORM_FLOOR * std.median(dim=1, keepdim=True).values
+    return mean.float(), torch.maximum(std, floor).clamp_min(1e-6).float()
+
+
+def schedule(update: int, *, warmup: int, total: int, floor: float = 0.1) -> float:
+    """Linear warmup, then cosine decay to `floor` of the base rate at `total` updates."""
+    warm = min(1.0, update / max(1, warmup))
+    progress = min(1.0, max(0, update - warmup) / max(1, total - warmup))
+    return warm * (floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * progress)))
+
+
 def masked_bce(logits: Tensor, labels: Tensor, mask: Tensor) -> tuple[Tensor, int]:
     if logits.shape != labels.shape or logits.shape[-1] != 4 or mask.shape != logits.shape[:-1]:
         raise ContractError("expected aligned logits/labels with four slots and a frame mask")
@@ -151,7 +258,11 @@ def restore_head(
         StreamConfig(**config["stream"]), checkpoint=str(nemo) if nemo else None, device=device
     )
     model = TrainableDiarizer(config["variant"], head)
-    model.load_state_dict(state["model"])
+    weights = dict(state["model"])
+    for name in ("mean", "std"):
+        # Recipes before v3 had no input standardisation: keep their identity buffers.
+        weights.setdefault(f"representation.{name}", getattr(model.representation, name))
+    model.load_state_dict(weights)
     return model, state
 
 
@@ -176,9 +287,25 @@ def train(
     stride_s: int = 90,
     report_update: Callable[[dict[str, Any]], None] | None = None,
     stop_requested: Callable[[], bool] | None = None,
+    freeze_updates: int = 100,
+    warmup_updates: int = 50,
+    total_updates: int | None = None,
+    clip_norm: float = 1.0,
+    norm_windows: int = 32,
+    collapse_stop: bool = True,
 ) -> list[dict[str, Any]]:
+    """Train the adapter (and, after freeze_updates, the pretrained head) on Qwen features.
+
+    The learning-rate schedule runs over total_updates (default: this run's updates), so a
+    run split into several resumes keeps one schedule when every part passes the same total.
+    """
     if min(updates, accumulation) <= 0:
         raise ContractError("updates and accumulation must be positive")
+    total_updates = updates if total_updates is None else total_updates
+    if min(freeze_updates, warmup_updates, norm_windows) < 0 or total_updates <= 0:
+        raise ContractError("schedule settings must be non-negative and total_updates positive")
+    if clip_norm <= 0:
+        raise ContractError("clip_norm must be positive")
     if checkpoint.exists() and not resume:
         raise ContractError("checkpoint already exists; use --resume or choose a new file")
     torch.manual_seed(seed)
@@ -218,14 +345,21 @@ def train(
         "teacher_labels": teacher_labels,
         "window_s": window_s,
         "stride_s": stride_s,
-        # Cache/FIFO embeddings keep gradients and NeMo reorders cached speakers in training.
-        "head_recipe": "nemo-streaming-v2",
+        # v2: cache/FIFO embeddings keep gradients and NeMo reorders cached speakers.
+        # v3: per-channel input standardisation, adapter-only warmup with the head frozen,
+        # warmup + cosine learning rate, gradient clipping and a collapse alarm.
+        "head_recipe": HEAD_RECIPE,
+        "freeze_updates": freeze_updates,
+        "warmup_updates": warmup_updates,
+        "total_updates": total_updates,
+        "clip_norm": clip_norm,
+        "norm_windows": norm_windows,
         "encoder_revision": encoder.revision,
         "encoder_dtype": dtype,
         "manifest_sha256": sha256_file(manifest),
         "labels_sha256": sha256_file(intervals),
         "nemo_sha256": sha256_file(nemo) if nemo else None,
-        "learning_rates": {"adapter": 0.0003, "head": 0.0001},
+        "learning_rates": LEARNING_RATES,
         "torch_version": str(torch.__version__),
     }
 
@@ -233,18 +367,45 @@ def train(
     if resume:
         model, state = restore_head(checkpoint, device=device, nemo=nemo, fixture=fixture)
         stored_config = {"teacher_labels": False, **state["config"]}
+        if stored_config.get("head_recipe") != HEAD_RECIPE:
+            raise ContractError(
+                f"checkpoint uses recipe {stored_config.get('head_recipe')}; resume needs "
+                f"{HEAD_RECIPE}. Start a new run instead."
+            )
         if stored_config != config:
-            raise ContractError("resume requires the same training configuration and input hashes")
+            changed = sorted(
+                k
+                for k in config.keys() | stored_config.keys()
+                if config.get(k) != stored_config.get(k)
+            )
+            raise ContractError(
+                "resume requires the same training configuration and input hashes; "
+                f"different: {', '.join(changed)}"
+            )
     else:
         head = build_head(stream, checkpoint=str(nemo) if nemo else None, device=device)
         model = TrainableDiarizer(variant, head)
+        if norm_windows:
+            started = time.monotonic()
+            mean, std = feature_statistics(
+                encoder, audio_root, windows[:norm_windows], model.representation.layers, device
+            )
+            model.representation.set_statistics(mean, std)
+            print(
+                f"feature statistics from {min(norm_windows, len(windows))} windows in "
+                f"{time.monotonic() - started:.0f} s; channel std median "
+                f"{float(std.median()):.3f}, max |mean| {float(mean.abs().max()):.1f}",
+                flush=True,
+            )
+    head_parameters = [*model.head.transformer.parameters(), *model.head.classifier.parameters()]
     optimizer = torch.optim.AdamW(
         [
-            {"params": model.head.adapter.parameters(), "lr": 0.0003},
-            {"params": model.head.transformer.parameters(), "lr": 0.0001},
-            {"params": model.head.classifier.parameters(), "lr": 0.0001},
-            {"params": model.representation.parameters(), "lr": 0.0001},
-        ]
+            {"name": "adapter", "params": model.head.adapter.parameters()},
+            {"name": "head", "params": model.head.transformer.parameters()},
+            {"name": "head", "params": model.head.classifier.parameters()},
+            {"name": "representation", "params": model.representation.parameters()},
+        ],
+        lr=LEARNING_RATES["adapter"],
     )
     model.train()
     cursor = 0
@@ -255,27 +416,44 @@ def train(
         if device.startswith("cuda") and state.get("cuda_rng") is not None:
             torch.cuda.set_rng_state(state["cuda_rng"], device)
         cursor, start_update = state["cursor"], state["update"]
+    monitor = CollapseMonitor(after=freeze_updates)
     reports = []
     for update in range(start_update + 1, start_update + updates + 1):
         if stop_requested is not None and stop_requested():
             break
+        # Adapter-only warmup: the pretrained transformer and classifier stay fixed until
+        # the new adapter produces inputs they can use (gradients still flow through them).
+        frozen = update <= freeze_updates
+        for parameter in head_parameters:
+            parameter.requires_grad_(not frozen)
+        factor = schedule(update, warmup=warmup_updates, total=total_updates)
+        for group in optimizer.param_groups:
+            group["lr"] = LEARNING_RATES[group["name"]] * factor
         optimizer.zero_grad(set_to_none=True)
         denominator = 0
         loss_sum = 0.0
+        diagnostics: dict[str, Any] = {}
         if device.startswith("cuda"):
             torch.cuda.reset_peak_memory_stats(device)
-        for _ in range(accumulation):
+        for step in range(accumulation):
             window = windows[cursor % len(windows)]
             cursor += 1
             first = window.offset_sample
             features = window_grid(
                 model, encoder, audio_root / window.audio_path, first, first + window.valid_samples
             )
-            logits = model.head(features)
             target = torch.tensor(
                 window.targets[: len(features)], dtype=torch.float32, device=device
             )
             mask = torch.tensor(window.mask[: len(features)], dtype=torch.bool, device=device)
+            if step == accumulation - 1:
+                # Measure the last window of each update at every head stage.
+                with capture_stages(model.head) as capture:
+                    logits = model.head(features)
+                diagnostics = summarize_stages(capture, logits.sigmoid(), target, mask)
+                diagnostics["input"] = spread(features)
+            else:
+                logits = model.head(features)
             loss, valid = masked_bce(logits, target, mask)
             if valid:
                 loss.backward()
@@ -297,7 +475,9 @@ def train(
         for parameter in parameters.values():
             if parameter.grad is not None:
                 parameter.grad.div_(denominator)
+        grad_norm = float(torch.nn.utils.clip_grad_norm_(list(parameters.values()), clip_norm))
         optimizer.step()
+        stop_reason, warning = monitor.update(update, diagnostics)
         reports.append(
             {
                 "update": update,
@@ -311,6 +491,12 @@ def train(
                 "mixture_weights": model.representation.weights.detach().softmax(0).cpu().tolist()
                 if model.representation.weights is not None
                 else None,
+                "head_frozen": frozen,
+                "lr_factor": factor,
+                "grad_norm": grad_norm,
+                "diagnostics": diagnostics,
+                "warning": warning,
+                "alarm": stop_reason if collapse_stop else None,
             }
         )
         _save_checkpoint(
@@ -328,6 +514,11 @@ def train(
         )
         if report_update is not None:
             report_update(reports[-1])
+        if stop_reason and collapse_stop:
+            raise ContractError(
+                f"{stop_reason}. Checkpoint update {update} disimpan untuk diagnosis "
+                "(scripts/diagnose_head.py)."
+            )
         if stop_requested is not None and stop_requested():
             break
     return reports

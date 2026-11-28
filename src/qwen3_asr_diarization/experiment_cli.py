@@ -8,6 +8,9 @@ from pathlib import Path
 
 from qwen3_asr_diarization.contracts import ContractError
 from qwen3_asr_diarization.model_adapters import FeatureEncoder
+
+# Mirrors training.VARIANTS; kept here so the CLI parser does not import torch.
+VARIANT_NAMES = ("block08", "block14", "block24", "weighted")
 from qwen3_asr_diarization.model_runtime import load_qwen
 
 
@@ -17,7 +20,7 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("intervals", type=Path)
     train.add_argument("checkpoint", type=Path)
     train.add_argument("--audio-root", type=Path, required=True)
-    train.add_argument("--variant", choices=("block14", "block24", "weighted"), required=True)
+    train.add_argument("--variant", choices=VARIANT_NAMES, required=True)
     train.add_argument("--updates", type=int, default=1)
     train.add_argument("--accumulation", type=int, default=1)
     train.add_argument("--seed", type=int, default=19)
@@ -29,6 +32,31 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
         help="Training window length, a multiple of 30 s, so the speaker cache is exercised.",
     )
     train.add_argument("--stride-seconds", type=int, default=90, help="A multiple of 30 s.")
+    train.add_argument(
+        "--freeze-updates",
+        type=int,
+        default=100,
+        help="Train only the adapter (pretrained transformer and classifier frozen) this long.",
+    )
+    train.add_argument("--warmup-updates", type=int, default=50, help="Linear LR warmup.")
+    train.add_argument(
+        "--total-updates",
+        type=int,
+        help="Cosine schedule horizon (default: --updates). Give every resumed part the "
+        "same total so they share one schedule.",
+    )
+    train.add_argument("--clip-norm", type=float, default=1.0, help="Gradient norm clipping.")
+    train.add_argument(
+        "--norm-windows",
+        type=int,
+        default=32,
+        help="Training windows used to measure per-channel feature mean/std (0 disables).",
+    )
+    train.add_argument(
+        "--no-collapse-stop",
+        action="store_true",
+        help="Only report a flat output instead of stopping the run.",
+    )
     train.add_argument("--update-report", type=Path, help="Write saved optimizer updates to JSONL.")
     train.add_argument("--stop-file", type=Path, help="Stop after the current saved update.")
     train.add_argument(
@@ -86,7 +114,7 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     shared.add_argument("--checkpoint", type=Path)
     shared.add_argument(
         "--untrained-head",
-        choices=("block14", "block24", "weighted"),
+        choices=VARIANT_NAMES,
         help="Generate a mechanical head trace before training.",
     )
     inference.add_argument("--threshold", type=float, default=0.5)
@@ -199,6 +227,12 @@ def run_training_command(args: argparse.Namespace) -> int:
             window_s=args.window_seconds,
             stride_s=args.stride_seconds,
             report_update=report_update,
+            freeze_updates=args.freeze_updates,
+            warmup_updates=args.warmup_updates,
+            total_updates=args.total_updates,
+            clip_norm=args.clip_norm,
+            norm_windows=args.norm_windows,
+            collapse_stop=not args.no_collapse_stop,
             stop_requested=(lambda: args.stop_file is not None and args.stop_file.is_file()),
         )
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))

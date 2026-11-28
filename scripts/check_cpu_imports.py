@@ -40,6 +40,7 @@ def main() -> None:
                 "runner.py",
                 "feature_cache.py",
                 "speaker_probe.py",
+                "head_diagnostics.py",
             }
             and path.parent == PACKAGE
         ):
