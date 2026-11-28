@@ -472,7 +472,10 @@ class TeacherSmoke:
             "retry": len(retry),
         }
 
-    def enqueue_training_drafts(self, aligner: str, teacher_mode: str = "full") -> dict[str, int]:
+    def enqueue_training_drafts(
+        self, aligner: str, teacher_mode: str = "full", episode_id: str | None = None
+    ) -> dict[str, int]:
+        """Queue every train episode without a draft, or only episode_id when given."""
         with self.lock:
             if self.stop.is_set():
                 raise ValueError("Worker GPU sedang dihentikan.")
@@ -488,6 +491,10 @@ class TeacherSmoke:
             if self.missing_models(profile):
                 raise ValueError("Snapshot model lokal belum lengkap.")
             episodes = self.episodes()
+            if episode_id is not None:
+                if episode_id not in episodes:
+                    raise ValueError("Episode train berizin dengan receipt WAV tidak ditemukan.")
+                episodes = {episode_id: episodes[episode_id]}
             existing = {
                 run["episode_id"]
                 for run in self.history()

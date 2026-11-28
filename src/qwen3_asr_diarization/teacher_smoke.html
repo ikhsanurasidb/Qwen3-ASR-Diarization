@@ -62,7 +62,8 @@
         </select>
       </label>
       <button class="primary" id="start" disabled>Buat draf</button>
-      <button type="button" id="enqueue" disabled>Antrekan semua train</button>
+      <button type="button" id="enqueue-one" disabled>Tambah ke antrean</button>
+      <button type="button" id="enqueue" disabled>Antrekan yang belum diantrekan</button>
       <button type="button" class="danger" id="stop-queue" disabled>Hentikan generasi</button>
     </form>
     <p id="prerequisites" class="muted"></p>
@@ -117,8 +118,8 @@
       ? sortformer_missing_models : aligner_missing_models[aligner];
     $("aligner-field").hidden = mode === "sortformer-only";
     $("start").textContent = mode === "sortformer-only" ? "Generate label" : "Buat draf";
-    $("enqueue").textContent = mode === "sortformer-only"
-      ? "Antrekan semua train · Sortformer saja" : "Antrekan semua train";
+    $("enqueue").textContent = "Antrekan " + queue.remaining + " yang belum diantrekan"
+      + (mode === "sortformer-only" ? " · Sortformer saja" : "");
     const before = $("episode").value;
     const key = JSON.stringify(episodes);
     if (key !== optionsKey) {
@@ -131,6 +132,8 @@
     const active = runs.some(run => ["teacher", "importing"].includes(run.status));
     $("start").disabled = pending || state.gpu_busy || !$("episode").value || !!missing_models.length;
     $("enqueue").disabled = pending || !queue.remaining || !!missing_models.length;
+    // Queueing works while the GPU is busy; the worker picks it up after the current run.
+    $("enqueue-one").disabled = pending || !$("episode").value || !!missing_models.length;
     $("stop-queue").disabled = pending || (!queue.queued && !queue.running);
     $("queue-summary").textContent = [
       queue.complete + "/" + queue.total + " episode punya label/draf",
@@ -237,21 +240,27 @@
   $("episode").onchange = render;
   $("aligner").onchange = render;
   $("teacher-mode").onchange = render;
-  $("enqueue").onclick = async () => {
+  $("enqueue-one").onclick = () => enqueue($("episode").value);
+  $("enqueue").onclick = () => enqueue(null);
+  async function enqueue(episode) {
     const mode = $("teacher-mode").value;
     const aligner = $("aligner").value;
     const label = mode === "sortformer-only" ? "Sortformer saja" : alignerLabel(aligner);
-    if (!confirm("Antrekan " + state.queue.remaining + " episode train dengan " + label + "?")) return;
+    const what = episode ? episode : state.queue.remaining + " episode train yang belum diantrekan";
+    if (!confirm("Antrekan " + what + " dengan " + label + "?")) return;
     pending = true;
     render();
     try {
       const query = new URLSearchParams({aligner, mode});
+      if (episode) query.set("episode_id", episode);
       const response = await fetch("/api/teacher/queue?" + query, {
         method: "POST", headers: {"X-Ingest-UI": "1"}
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail);
-      $("message").textContent = data.queued + " episode masuk antrean · " + data.skipped + " dilewati.";
+      $("message").textContent = episode && !data.queued
+        ? episode + " sudah punya draf atau sedang diantrekan."
+        : data.queued + " episode masuk antrean · " + data.skipped + " dilewati.";
       await refresh();
     } catch (error) {
       showError(error);

@@ -164,6 +164,12 @@ Training. Editor anotasi dan viewer inferensi juga dibuka dari dashboard yang sa
    Antrean bertahan jika server restart, episode yang selesai dilewati.
 2. **Teacher (`/teacher`)**: antrekan draf teacher untuk episode train (Sortformer saja
    atau lengkap dengan ASR + aligner Scicom). Hasilnya bisa dibuka di editor anotasi.
+   - **Antrekan N yang belum diantrekan** menambahkan semua episode train yang belum punya
+     draf, belum menunggu, dan tidak sedang berjalan. Episode yang gagal juga ikut
+     dicoba ulang. Episode yang baru selesai di-ingest juga masuk ke sini.
+   - **Tambah ke antrean** menambahkan satu episode yang dipilih.
+   - Keduanya bisa dipakai saat GPU sedang training atau inference. Antrean diproses
+     sesudah job yang berjalan selesai.
 3. **Training (`/training`)**: mode *Teacher train-only* memakai semua draf teacher;
    progres, loss, VRAM dan log tampil langsung; tombol *Hentikan* menyimpan checkpoint
    sesudah update aktif.

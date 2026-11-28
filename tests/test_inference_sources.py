@@ -6,6 +6,7 @@ import logging
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from typing import Any
 from unittest.mock import patch
 
@@ -191,6 +192,28 @@ class InferenceSourceTests(unittest.TestCase):
             final = teacher.state(state["run_id"])
             self.assertEqual((final["status"], final["split"]), ("failed", "test"))
             self.assertIn("403", final["error"])
+
+    def test_single_episode_can_be_queued_while_gpu_is_busy(self) -> None:
+        with TemporaryDirectory() as directory:
+            teacher = build(Path(directory))
+            with (
+                patch.object(teacher, "missing_models", return_value=[]),
+                patch.object(teacher, "start_worker"),
+            ):
+                teacher.worker = Thread(target=lambda: None)  # pretend training is running
+                with self.assertRaises(ValueError):
+                    teacher.enqueue_training_drafts("scicom", "full", "EP002")  # dev, not train
+                self.assertEqual(
+                    teacher.enqueue_training_drafts("scicom", "sortformer-only", "EP001"),
+                    {"queued": 1, "skipped": 0},
+                )
+                self.assertEqual(
+                    teacher.enqueue_training_drafts("scicom", "full", "EP001"),
+                    {"queued": 0, "skipped": 1},
+                )
+            (run,) = teacher.history()
+            self.assertEqual((run["episode_id"], run["status"]), ("EP001", "queued"))
+            self.assertEqual(run["teacher_mode"], "sortformer-only")
 
     def test_rejects_non_video_links(self) -> None:
         with TemporaryDirectory() as directory:

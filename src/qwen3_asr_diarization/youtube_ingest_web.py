@@ -185,12 +185,13 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     def queue_teacher(
         aligner: Literal["scicom", "qwen3"] = "scicom",
         mode: Literal["full", "sortformer-only"] = "full",
+        episode_id: str | None = None,
         x_ingest_ui: str | None = Header(None),
     ) -> dict[str, int]:
         if x_ingest_ui != "1":
             raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
         try:
-            return teacher.enqueue_training_drafts(aligner, mode)
+            return teacher.enqueue_training_drafts(aligner, mode, episode_id)
         except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
