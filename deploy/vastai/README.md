@@ -172,7 +172,9 @@ Training. Editor anotasi dan viewer inferensi juga dibuka dari dashboard yang sa
      sesudah job yang berjalan selesai.
 3. **Training (`/training`)**: mode *Teacher train-only* memakai semua draf teacher;
    progres, loss, VRAM dan log tampil langsung; tombol *Hentikan* menyimpan checkpoint
-   sesudah update aktif.
+   sesudah update aktif. Panel **Resource** menampilkan pemakaian GPU, VRAM, daya dan
+   suhu GPU, CPU, RAM, dan sisa disk, dengan grafik 10 menit terakhir (sampel tiap 2
+   detik). CPU dan RAM dibaca dari batas cgroup container, bukan angka seluruh host.
 4. **Inference (`/inference`)**: pilih *Sumber audio*:
    - *Episode inventaris*: semua split bisa dipilih, dengan test dan dev di atas. Untuk
      evaluasi pakai **test/dev**. Episode train diberi peringatan bias karena head

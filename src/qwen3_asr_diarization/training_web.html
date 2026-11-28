@@ -35,6 +35,20 @@
   th,td { padding: .6rem .5rem; border-bottom: 1px solid #d5e0ec; text-align: left }
   th { font-size: .86rem; white-space: nowrap }
   progress { accent-color: #245cc9; width: min(100%, 20rem) }
+  .tiles { display: grid; gap: .75rem; margin-top: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)) }
+  .tile { border: 1px solid #d5e0ec; border-radius: .5rem; padding: .6rem .75rem; min-width: 0 }
+  .tile h3 { margin: 0; font-size: .86rem; font-weight: 600; color: #415874 }
+  .value { font-size: 1.45rem; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.3 }
+  .sub { color: #52657e; font-size: .84rem; min-height: 1.3em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .meter { height: 6px; border-radius: 3px; background: #e3eaf3; overflow: hidden; margin: .35rem 0 }
+  .meter > div { height: 100%; width: 0; background: #245cc9; border-radius: 3px; transition: width .4s }
+  .meter.high > div { background: #b54708 }
+  .spark { display: block; width: 100%; height: 44px; margin-top: .25rem; touch-action: none }
+  .spark .area { fill: #245cc9; opacity: .12 }
+  .spark .line { fill: none; stroke: #245cc9; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round }
+  .spark .cursor { stroke: #8899ad; stroke-width: 1 }
+  .spark .dot { fill: #245cc9; stroke: white; stroke-width: 2 }
+  .badge { color: #b54708; font-weight: 600 }
   pre { max-height: 21rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: #12263e; color: #eaf2ff; border-radius: .4rem }
 </style>
 <header><div class="wrap bar"><h1>Training diarization head</h1><nav><a href="/">Ingest YouTube</a><a href="/teacher">Teacher Draft</a><a href="/inference">Inference</a></nav></div></header>
@@ -44,6 +58,14 @@
     <p id="readiness" class="muted">Memeriksa data dan model lokal…</p>
     <p><a href="/teacher">Buka antrean Teacher Draft</a></p>
     <ul id="requirements" hidden></ul>
+  </section>
+  <section aria-labelledby="resources-title">
+    <div class="bar">
+      <h2 id="resources-title">Resource</h2>
+      <span id="res-updated" class="muted"></span>
+    </div>
+    <p class="muted">Sampel tiap 2 detik dari server, riwayat 10 menit terakhir. Arahkan kursor ke grafik untuk melihat nilai.</p>
+    <div class="tiles" id="tiles"></div>
   </section>
   <section aria-labelledby="config-title">
     <h2 id="config-title">Konfigurasi</h2>
@@ -252,5 +274,118 @@
     setTimeout(poll, 2500);
   }
   poll();
+
+  // ---- Resource monitor ----
+  const GiB = 1073741824;
+  const samples = [];
+  let lastSample = 0;
+  const pct = (used, total) => used != null && total ? 100 * used / total : null;
+  const fmt = (value, digits = 0) => value == null ? "–" : value.toFixed(digits);
+  const gpu = s => s.gpus[0] ?? {};
+  const metrics = [
+    {id: "gpu", title: "GPU", pct: s => gpu(s).util_pct,
+      value: s => fmt(gpu(s).util_pct) + "%", sub: s => gpu(s).name ?? "nvidia-smi tidak tersedia"},
+    {id: "vram", title: "VRAM", pct: s => pct(gpu(s).mem_used_mib, gpu(s).mem_total_mib),
+      value: s => fmt(gpu(s).mem_used_mib / 1024, 1) + " GiB",
+      sub: s => "dari " + fmt(gpu(s).mem_total_mib / 1024, 1) + " GiB"},
+    {id: "power", title: "Daya GPU", pct: s => pct(gpu(s).power_w, gpu(s).power_limit_w),
+      value: s => fmt(gpu(s).power_w) + " W",
+      sub: s => "batas " + fmt(gpu(s).power_limit_w) + " W · suhu " + fmt(gpu(s).temp_c) + " °C",
+      high: s => (gpu(s).temp_c ?? 0) >= 85},
+    {id: "cpu", title: "CPU", pct: s => s.cpu_pct,
+      value: s => fmt(s.cpu_pct) + "%", sub: s => s.cpu_count + " vCPU · load " + fmt(s.load_1m, 2)},
+    {id: "ram", title: "RAM", pct: s => pct(s.memory.used_bytes, s.memory.total_bytes),
+      value: s => fmt(s.memory.used_bytes / GiB, 1) + " GiB",
+      sub: s => "dari " + fmt(s.memory.total_bytes / GiB, 1) + " GiB" + (s.memory.source === "host" ? " (host)" : "")},
+    {id: "disk", title: "Disk data/", pct: s => pct(s.disk.used_bytes, s.disk.total_bytes),
+      value: s => fmt((s.disk.total_bytes - s.disk.used_bytes) / GiB, 0) + " GiB kosong",
+      sub: s => fmt(s.disk.used_bytes / GiB, 0) + " / " + fmt(s.disk.total_bytes / GiB, 0) + " GiB terpakai"},
+  ];
+
+  function buildTiles() {
+    const svg = "http://www.w3.org/2000/svg";
+    $("tiles").replaceChildren(...metrics.map(metric => {
+      const tile = document.createElement("div");
+      tile.className = "tile";
+      tile.innerHTML = '<h3></h3><div class="value">–</div><div class="meter"><div></div></div>'
+        + '<div class="sub"></div>';
+      tile.querySelector("h3").textContent = metric.title;
+      const chart = document.createElementNS(svg, "svg");
+      chart.setAttribute("class", "spark");
+      chart.setAttribute("viewBox", "0 0 300 44");
+      chart.setAttribute("preserveAspectRatio", "none");
+      chart.setAttribute("role", "img");
+      chart.setAttribute("aria-label", metric.title + " 10 menit terakhir");
+      for (const name of ["area", "line", "cursor"]) {
+        const shape = document.createElementNS(svg, name === "cursor" ? "line" : "path");
+        shape.setAttribute("class", name);
+        chart.append(shape);
+      }
+      tile.append(chart);
+      metric.tile = tile;
+      metric.hover = null;
+      const pick = event => {
+        const box = chart.getBoundingClientRect();
+        metric.hover = Math.max(0, Math.min(1, (event.clientX - box.left) / box.width));
+        drawTile(metric);
+      };
+      chart.onpointermove = pick;
+      chart.onpointerdown = pick;
+      chart.onpointerleave = () => { metric.hover = null; drawTile(metric); };
+      return tile;
+    }));
+  }
+
+  function drawTile(metric) {
+    if (!samples.length) return;
+    const tile = metric.tile;
+    const points = samples.map(metric.pct);
+    const n = points.length;
+    const x = i => n > 1 ? 300 * i / (n - 1) : 300;
+    const y = v => 42 - 40 * Math.max(0, Math.min(100, v)) / 100;
+    let line = "", start = null, last = null;
+    points.forEach((v, i) => {
+      if (v == null) return;
+      line += (line && last === i - 1 ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1);
+      start ??= i;
+      last = i;
+    });
+    tile.querySelector(".line").setAttribute("d", line);
+    tile.querySelector(".area").setAttribute("d", start == null ? ""
+      : line.replace(/M/g, "L").replace(/^L/, "M") + "L" + x(last).toFixed(1) + " 42L" + x(start).toFixed(1) + " 42Z");
+    const cursor = tile.querySelector(".cursor");
+    const index = metric.hover == null ? n - 1 : Math.round(metric.hover * (n - 1));
+    const sample = samples[index];
+    if (metric.hover == null) cursor.removeAttribute("x1");
+    for (const [k, v] of Object.entries(metric.hover == null ? {x1: 0, x2: 0, y1: 0, y2: 0}
+      : {x1: x(index), x2: x(index), y1: 0, y2: 44})) cursor.setAttribute(k, v);
+    const share = metric.pct(sample);
+    const high = (share ?? 0) >= 95 || (metric.high?.(sample) ?? false);
+    tile.querySelector(".value").textContent = metric.value(sample);
+    tile.querySelector(".meter").classList.toggle("high", high);
+    tile.querySelector(".meter > div").style.width = Math.max(0, Math.min(100, share ?? 0)) + "%";
+    const when = metric.hover == null ? "" : new Date(sample.time * 1000).toLocaleTimeString() + " · ";
+    tile.querySelector(".sub").textContent = when + metric.sub(sample);
+    if (high) tile.querySelector(".sub").insertAdjacentHTML("beforeend", ' <span class="badge">▲ tinggi</span>');
+  }
+
+  async function pollResources() {
+    try {
+      const response = await fetch("/api/resources?since=" + lastSample, {cache: "no-store"});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      samples.push(...data.history);
+      samples.splice(0, Math.max(0, samples.length - 300));
+      if (samples.length) lastSample = samples[samples.length - 1].time;
+      if (!$("tiles").children.length) buildTiles();
+      metrics.forEach(drawTile);
+      $("res-updated").textContent = samples.length
+        ? "Terakhir " + new Date(lastSample * 1000).toLocaleTimeString() : "Menunggu sampel…";
+    } catch {
+      $("res-updated").textContent = "Monitor resource tidak tersedia (restart dashboard?).";
+    }
+    setTimeout(pollResources, 2500);
+  }
+  pollResources();
 </script>
 </html>

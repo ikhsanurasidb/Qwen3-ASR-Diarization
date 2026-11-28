@@ -24,6 +24,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from qwen3_asr_diarization.annotation_web import create_app as create_editor
 from qwen3_asr_diarization.annotation_web import create_inference_viewer
+from qwen3_asr_diarization.resources import ResourceMonitor
 from qwen3_asr_diarization.teacher_smoke import ACTIVE_STATUSES, INFERENCE_SPLITS, TeacherSmoke
 from qwen3_asr_diarization.youtube_ingest import IngestQueue, inspect_inventory
 
@@ -52,6 +53,7 @@ def tail_log(log: Path) -> str:
 def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
     queue = IngestQueue(root.resolve())
     teacher = TeacherSmoke(queue.root, runs.resolve())
+    monitor = ResourceMonitor(queue.root)
     assets = Path("annotation-web/dist").resolve()
 
     @asynccontextmanager
@@ -68,9 +70,11 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
             queue.stop.clear()
             worker = Thread(target=queue.run, name="youtube-ingest-worker")
             worker.start()
+            monitor.start()
             try:
                 yield
             finally:
+                monitor.shutdown()
                 queue.stop.set()
                 queue.wake.set()
                 teacher.shutdown()
@@ -311,6 +315,10 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
         ):
             raise HTTPException(404, "File hasil inference tidak ditemukan.")
         return FileResponse(path, filename=filename)
+
+    @app.get("/api/resources")
+    def resources(since: float = 0) -> dict[str, Any]:
+        return monitor.snapshot(since)
 
     @app.get("/training", response_class=HTMLResponse)
     def training_page() -> str:
