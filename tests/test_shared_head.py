@@ -2,6 +2,7 @@
 
 import unittest
 from importlib.util import find_spec
+from types import SimpleNamespace
 
 from qwen3_asr_diarization.feature_grid import contributions, qwen_intervals
 
@@ -66,3 +67,55 @@ class StreamingTrainingTests(unittest.TestCase):
         grid = torch.randn(8, 1024, requires_grad=True)
         head(grid)[-2:].sum().backward()  # the last chunk sees frames 0-5 only via FIFO/cache
         self.assertGreater(float(grid.grad[:2].abs().sum()), 0.0)
+
+    def test_reordered_speaker_cache_still_yields_arrival_ordered_slots(self) -> None:
+        import torch
+
+        from qwen3_asr_diarization.shared_head import (
+            FixtureTransformer,
+            SharedHead,
+            SpeakerClassifier,
+            StreamConfig,
+        )
+
+        permutation = torch.tensor([[1, 0, 3, 2]])
+
+        class FakeNative:
+            training = False
+
+            def train(self, mode=True):
+                self.training = mode
+
+            def init_streaming_state(self, batch_size, device):
+                return SimpleNamespace(spk_perm=None)
+
+            def streaming_update(self, state, chunk, preds, rc=0):
+                # Mimic NeMo: everything stored stays in arrival order; only the cache order
+                # (and therefore the next step's output slots) follows the permutation.
+                return SimpleNamespace(
+                    spkcache=chunk[:, : chunk.shape[1] - rc],
+                    fifo=chunk[:, :0],
+                    spk_perm=permutation if self.training else None,
+                ), None
+
+        torch.manual_seed(0)
+        native = FakeNative()
+        head = SharedHead(
+            FixtureTransformer(),
+            SpeakerClassifier(),
+            StreamConfig(core=2, right=0, fifo=0, update=2, cache=4),
+            native_cache=native,
+        )
+        head.train()
+        self.assertTrue(native.training)
+        frames = torch.randn(4, 1024)
+        state = head.initial_state(frames, True)
+        _, state, _ = head.step(frames[:2], frames[2:2], state, use_cache=True)
+        logits, _, _ = head.step(frames[2:], frames[4:4], state, use_cache=True)
+        sequence = torch.cat((state.cache, head.adapter(frames[2:]).unsqueeze(0)), dim=1)
+        raw = head.classifier(head.transformer(encoder_states=sequence, encoder_mask=None))
+        expected = raw[0, 2:][:, torch.argsort(permutation[0])]
+        torch.testing.assert_close(logits, expected)
+        self.assertFalse(torch.equal(logits, raw[0, 2:]))
+        head.eval()
+        self.assertFalse(native.training)

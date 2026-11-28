@@ -204,6 +204,8 @@ def train(
         "seed": seed,
         "accumulation": accumulation,
         "teacher_labels": teacher_labels,
+        # Cache/FIFO embeddings keep gradients and NeMo reorders cached speakers in training.
+        "head_recipe": "nemo-streaming-v2",
         "encoder_revision": encoder.revision,
         "encoder_dtype": dtype,
         "manifest_sha256": sha256_file(manifest),

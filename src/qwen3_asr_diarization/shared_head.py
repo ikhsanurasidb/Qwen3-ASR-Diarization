@@ -99,6 +99,14 @@ class SharedHead(nn.Module):
         # Keep NeMo's memory policy separate from the trainable Torch modules and state dict.
         object.__setattr__(self, "native_cache", native_cache)
 
+    def train(self, mode: bool = True) -> SharedHead:
+        # NeMo enables its training-only cache behaviour (random speaker reordering at each
+        # compression, the paper's streaming augmentation) from the module's training flag.
+        super().train(mode)
+        if self.native_cache is not None:
+            self.native_cache.train(mode)
+        return self
+
     def initial_state(self, example: Tensor, use_cache: bool) -> StreamState:
         empty = example.new_zeros((1, 0, 192))
         native = None
@@ -128,6 +136,15 @@ class SharedHead(nn.Module):
 
         start = cache.shape[1] + state.fifo.shape[1]
         end = start + len(core)
+        # In training NeMo reorders the cached speaker blocks at each compression, so the slots
+        # of this step's output follow that order. NeMo maps its stored predictions back to
+        # arrival order with the permutation that was active when this input was assembled;
+        # apply the same inverse here so the loss always sees arrival-ordered slots.
+        permutation = getattr(state.native, "spk_perm", None) if use_cache else None
+        ordered = logits
+        if permutation is not None:
+            ordered = logits[:, :, torch.argsort(permutation[0])]
+
         popped = 0
         # Embeddings stay attached to the graph, as in NeMo: the loss also trains the adapter
         # through frames held in the FIFO and speaker cache. Only the probabilities that pick
@@ -159,7 +176,7 @@ class SharedHead(nn.Module):
             "fifo_popped": popped,
             "feature_width": projected.shape[-1],
         }
-        return logits[0, start:end], next_state, trace
+        return ordered[0, start:end], next_state, trace
 
     def forward(self, grid: Tensor, *, use_cache: bool = True) -> Tensor:
         if not len(grid):
