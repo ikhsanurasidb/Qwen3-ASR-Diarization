@@ -128,25 +128,25 @@ class SharedHead(nn.Module):
 
         start = cache.shape[1] + state.fifo.shape[1]
         end = start + len(core)
-        with torch.no_grad():
-            popped = 0
-            fifo = torch.cat((state.fifo, projected[:, : len(core)].detach()), dim=1)
-            if fifo.shape[1] > self.config.fifo:
-                popped = min(
-                    fifo.shape[1], max(self.config.update, fifo.shape[1] - self.config.fifo)
-                )
-            if use_cache and state.native is not None:
-                native, _ = self.native_cache.streaming_update(
-                    state.native, projected.detach(), logits.detach().sigmoid(), rc=len(right)
-                )
-                cache, fifo = native.spkcache, native.fifo
-            else:
-                if use_cache and self.config.cache:
-                    # Fixture policy exercises state flow; real runs use the NeMo updater above.
-                    cache = torch.cat((cache, fifo[:, :popped]), dim=1)[:, -self.config.cache :]
-                fifo = fifo[:, popped:]
-                native = None
-            next_state = StreamState(fifo, cache, state.next_frame + len(core), native)
+        popped = 0
+        # Embeddings stay attached to the graph, as in NeMo: the loss also trains the adapter
+        # through frames held in the FIFO and speaker cache. Only the probabilities that pick
+        # cache frames are detached.
+        fifo = torch.cat((state.fifo, projected[:, : len(core)]), dim=1)
+        if fifo.shape[1] > self.config.fifo:
+            popped = min(fifo.shape[1], max(self.config.update, fifo.shape[1] - self.config.fifo))
+        if use_cache and state.native is not None:
+            native, _ = self.native_cache.streaming_update(
+                state.native, projected, logits.detach().sigmoid(), rc=len(right)
+            )
+            cache, fifo = native.spkcache, native.fifo
+        else:
+            if use_cache and self.config.cache:
+                # Fixture policy exercises state flow; real runs use the NeMo updater above.
+                cache = torch.cat((cache, fifo[:, :popped]), dim=1)[:, -self.config.cache :]
+            fifo = fifo[:, popped:]
+            native = None
+        next_state = StreamState(fifo, cache, state.next_frame + len(core), native)
 
         trace = {
             "first_frame": state.next_frame,

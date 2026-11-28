@@ -50,3 +50,19 @@ class TimeMapTests(unittest.TestCase):
             if use_cache:
                 self.assertEqual(state.cache.shape[1], 2)
             self.assertEqual(head.initial_state(features, use_cache).next_frame, 0)
+
+
+@unittest.skipUnless(find_spec("torch"), "requires PyTorch")
+class StreamingTrainingTests(unittest.TestCase):
+    def test_gradient_reaches_frames_held_in_fifo_and_cache(self) -> None:
+        import torch
+
+        from qwen3_asr_diarization.shared_head import StreamConfig, build_head
+
+        torch.manual_seed(0)
+        head = build_head(
+            StreamConfig(core=2, right=0, fifo=2, update=2, cache=4), checkpoint=None, device="cpu"
+        )
+        grid = torch.randn(8, 1024, requires_grad=True)
+        head(grid)[-2:].sum().backward()  # the last chunk sees frames 0-5 only via FIFO/cache
+        self.assertGreater(float(grid.grad[:2].abs().sum()), 0.0)
