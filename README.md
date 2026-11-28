@@ -162,3 +162,7 @@ checkpoint setup, corpus gathering, annotation, training, evaluation and inferen
 
 For an RTX 5060 on Windows without virtualization, see the
 [native Windows CUDA pilot](docs/SETUP_WINDOWS_NATIVE_GPU.md).
+
+To run the whole dashboard (ingest, teacher, training, inference) on a rented
+RTX 5090 behind your own domain, see the
+[vast.ai + Cloudflare Tunnel deploy kit](deploy/vastai/README.md).

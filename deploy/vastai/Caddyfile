@@ -1,0 +1,28 @@
+# Local reverse proxy in front of the dashboard. Only cloudflared reaches it:
+# it listens on 127.0.0.1, so no vast.ai port needs to be opened.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$PROXY_PORT} {
+	bind 127.0.0.1
+
+	basic_auth {
+		{$WEB_USER} {$WEB_PASSWORD_HASH}
+	}
+
+	# The dashboard only trusts localhost Host headers (TrustedHostMiddleware).
+	reverse_proxy 127.0.0.1:{$APP_PORT} {
+		header_up Host 127.0.0.1
+		flush_interval -1
+	}
+
+	log {
+		output file {$LOG_DIR}/caddy-access.log {
+			roll_size 20MiB
+			roll_keep 5
+		}
+	}
+}

@@ -1,0 +1,6 @@
+# Linux CUDA 12.8 stack for the RTX 5090 (sm_120). Torch is installed first by setup.sh
+# from the cu128 index and pinned through a constraints file. Same pins as
+# requirements/windows-cuda128.txt.
+qwen-asr==0.0.6
+transformers==4.57.6
+nemo-toolkit[asr]==3.0.0
