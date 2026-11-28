@@ -61,7 +61,7 @@ instance jalan, tunnel berstatus **Healthy** di **Networking → Tunnels**. Memb
 Token setara password untuk subdomain ini. Jika bocor, hapus tunnel, buat baru (1.5–1.6), dan
 perbarui `CF_TUNNEL_TOKEN` di `/workspace/qwen-diar.env`.
 
-## 2. Sekali saja: repo
+## 2. Sekali saja: repo dan token GitHub
 
 Push commit terbaru ke GitHub, karena instance meng-clone dari sana:
 
@@ -69,34 +69,59 @@ Push commit terbaru ke GitHub, karena instance meng-clone dari sana:
 git push origin main
 ```
 
-Jika repo privat, ganti URL clone di langkah 3 menjadi
-`https://<TOKEN>@github.com/ikhsanurasidb/Qwen3-ASR-Diarization.git` (fine-grained token,
-read-only, hanya repo ini).
+Repo ini privat, jadi instance butuh **fine-grained token** yang hanya bisa membaca repo ini.
+GitHub: **Settings → Developer settings → Personal access tokens → Fine-grained tokens →
+Generate new token**.
+
+| Kolom | Isi |
+|---|---|
+| Token name | `vastai-qwen-diar-readonly` |
+| Resource owner | `ikhsanurasidb` |
+| Expiration | mis. 90 hari |
+| Repository access | **Only select repositories** → `Qwen3-ASR-Diarization` |
+| Repository permissions | **Contents: Read-only** (Metadata: Read-only ikut otomatis) |
+
+Izin lain dan *Account permissions* biarkan **No access**. Salin token (`github_pat_...`);
+token hanya ditampilkan sekali. Jika bocor, **Revoke** di halaman yang sama dan buat baru.
 
 ## 3. Sewa RTX 5090 di vast.ai
 
-Buat **template** (Templates → New) supaya sewa berikutnya tinggal klik:
+Buat **template** (Templates → New), visibilitas **Private** karena berisi token:
 
 | Kolom | Isi |
 |---|---|
 | Image | `nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04` |
-| Launch mode | **SSH** (interactive shell) |
-| Disk | **200 GB** (venv ~20 GB, model ~8 GB, WAV ~115 MB/jam, cache fitur ~26 GB, checkpoint) |
-| Environment | `-e CF_TUNNEL_TOKEN=<token langkah 1> -e WEB_PASSWORD=<min. 12 karakter> -e WEB_USER=admin` |
+| Launch mode | **SSH** (interactive shell, centang *Use direct SSH connection*) |
+| Disk | **minimal 150 GB**, 200 GB jika ingin longgar (rincian di bawah) |
+| Environment | `-e GH_TOKEN=<token langkah 2> -e CF_TUNNEL_TOKEN=<token langkah 1.5> -e WEB_PASSWORD=<min. 12 karakter> -e WEB_USER=admin` |
 | On-start script | lihat di bawah |
 
-On-start script (salin persis):
+On-start script (salin persis). Token diambil dari variabel `GH_TOKEN`, jadi tidak tertulis
+di skrip; jika repo suatu saat publik, cukup kosongkan `GH_TOKEN`:
 
 ```bash
 apt-get update -qq && apt-get install -y -qq git curl ca-certificates >/dev/null
 mkdir -p /workspace
-[ -d /workspace/Qwen3-ASR-Diarization/.git ] || git clone https://github.com/ikhsanurasidb/Qwen3-ASR-Diarization.git /workspace/Qwen3-ASR-Diarization
+[ -d /workspace/Qwen3-ASR-Diarization/.git ] || git clone "https://${GH_TOKEN:+x-access-token:${GH_TOKEN}@}github.com/ikhsanurasidb/Qwen3-ASR-Diarization.git" /workspace/Qwen3-ASR-Diarization
 bash /workspace/Qwen3-ASR-Diarization/deploy/vastai/onstart.sh
 ```
 
+URL clone beserta token tersimpan di `.git/config` instance, sehingga `git pull` berikutnya
+langsung jalan. Saat token kedaluwarsa, buat token baru lalu di instance:
+
+```bash
+git -C /workspace/Qwen3-ASR-Diarization remote set-url origin \
+  "https://x-access-token:TOKEN_BARU@github.com/ikhsanurasidb/Qwen3-ASR-Diarization.git"
+```
+
+Rincian disk: image CUDA ~10 GB, venv ~15 GB, cache pip ~5–8 GB (hapus dengan
+`pip cache purge`), model ~8,5 GB, audio YouTube asli ~7 GB, WAV 16 kHz ~12 GB, draf/checkpoint
+~2–5 GB, dan cache fitur 6 layer untuk train+dev ~52 GB: total ~110 GB. Ukuran disk vast.ai
+tidak bisa diubah setelah instance dibuat. Probe 24 layer hanya untuk subset kecil
+(`--episodes`); untuk seluruh korpus butuh ~210 GB.
+
 Saat memilih offer: filter **RTX 5090**, **Max CUDA ≥ 12.8**, reliability tinggi, dan
-download speed besar (unduhan model dan YouTube). Template ini bisa dibuat privat agar
-token dan password tidak terlihat orang lain. Buat password misalnya dengan
+download speed besar (unduhan model dan YouTube). Buat password misalnya dengan
 `openssl rand -base64 24`.
 
 Boot pertama menjalankan `setup.sh` (sekitar 20–40 menit): paket sistem, Caddy,
@@ -113,10 +138,10 @@ berikutnya (setelah *stop → start*) langsung menyalakan layanan dalam hitungan
 > Tanpa template env: SSH ke instance, salin `deploy/vastai/qwen-diar.env.example` ke
 > `/workspace/qwen-diar.env`, isi, `chmod 600`, lalu `bash deploy/vastai/onstart.sh`.
 
-## 4. Cookies YouTube (hampir pasti dibutuhkan)
+## 4. Cookies YouTube (wajib untuk ingest)
 
-YouTube sering memblokir IP datacenter seperti vast.ai ("Sign in to confirm you're not a
-bot"). Ekspor cookies dari browser yang login YouTube (format Netscape `cookies.txt`, mis.
+Halaman ingest menolak membuat antrean sebelum file cookies ada. YouTube juga sering
+memblokir IP datacenter seperti vast.ai ("Sign in to confirm you're not a bot"). Ekspor cookies dari browser yang login YouTube (format Netscape `cookies.txt`, mis.
 ekstensi *Get cookies.txt LOCALLY*) memakai akun khusus riset, lalu kirim dari laptop:
 
 ```bash
@@ -130,8 +155,13 @@ Dashboard memakai salinan file ini untuk yt-dlp dan tidak pernah menimpanya.
 Inventaris korpus (`inventory/inventory.csv`, 100 episode dengan split train/dev/test) otomatis
 dipasang sebagai `data/inventory.csv` saat start pertama; lihat `inventory/README.md`.
 
-1. **Ingest (`/`)**: tempel URL YouTube yang izinnya sudah dikonfirmasi; WAV 16 kHz masuk
-   ke `data/wav16k` dan inventaris.
+Semua halaman ada di satu dashboard dengan menu di atas: Ingest, Teacher Draft, Inference,
+Training. Editor anotasi dan viewer inferensi juga dibuka dari dashboard yang sama.
+
+1. **Ingest (`/`)**: halaman membaca `data/inventory.csv` dan menampilkan status inventaris,
+   cookies, yt-dlp dan FFmpeg. Tekan **Antrekan semua yang siap**; 100 episode diunduh satu
+   per satu, dikonversi ke WAV 16 kHz di `data/wav16k`, dan dicatat di `data/receipts`.
+   Antrean bertahan jika server restart, episode yang selesai dilewati.
 2. **Teacher (`/teacher`)**: antrekan draf teacher untuk episode train (Sortformer saja
    atau lengkap dengan ASR + aligner Scicom). Hasilnya bisa dibuka di editor anotasi.
 3. **Training (`/training`)**: mode *Teacher train-only* memakai semua draf teacher;
