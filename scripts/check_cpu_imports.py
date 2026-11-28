@@ -33,7 +33,14 @@ def main() -> None:
                 for statement in function.body
             )
         if (
-            path.name in {"shared_head.py", "training.py", "runner.py", "feature_cache.py"}
+            path.name
+            in {
+                "shared_head.py",
+                "training.py",
+                "runner.py",
+                "feature_cache.py",
+                "speaker_probe.py",
+            }
             and path.parent == PACKAGE
         ):
             # This optional Torch leaf is loaded by the training/inference entry points only.
