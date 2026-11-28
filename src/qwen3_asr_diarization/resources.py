@@ -162,6 +162,7 @@ class ResourceMonitor:
                 share = (seconds - self.previous[1]) / (now - self.previous[0]) / cpus
                 cpu_pct = round(min(100.0, max(0.0, 100 * share)), 1)
             self.previous = (now, seconds)
+        disk: dict[str, int | None]
         try:
             usage = shutil.disk_usage(self.disk)
             disk = {"used_bytes": usage.used, "total_bytes": usage.total}
