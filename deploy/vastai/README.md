@@ -94,6 +94,9 @@ Dashboard memakai salinan file ini untuk yt-dlp dan tidak pernah menimpanya.
 
 ## 5. Alur kerja di dashboard
 
+Inventaris korpus (`inventory/inventory.csv`, 100 episode dengan split train/dev/test) otomatis
+dipasang sebagai `data/inventory.csv` saat start pertama; lihat `inventory/README.md`.
+
 1. **Ingest (`/`)**: tempel URL YouTube yang izinnya sudah dikonfirmasi; WAV 16 kHz masuk
    ke `data/wav16k` dan inventaris.
 2. **Teacher (`/teacher`)**: antrekan draf teacher untuk episode train (Sortformer saja

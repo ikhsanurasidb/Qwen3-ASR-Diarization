@@ -4,6 +4,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 [[ -f "$SETUP_MARKER" ]] || die "run setup first: bash $DEPLOY_DIR/setup.sh"
 load_env
 mkdir -p "$LOG_DIR"
+# The tracked inventory (inventory/inventory.csv) seeds data/inventory.csv, which the
+# dashboard reads. Never overwrite an existing copy: it may hold reviewer edits.
+if [[ ! -f "$REPO_DIR/data/inventory.csv" ]]; then
+    mkdir -p "$REPO_DIR/data"
+    cp "$REPO_DIR/inventory/inventory.csv" "$REPO_DIR/data/inventory.csv"
+    log "installed inventory/inventory.csv as data/inventory.csv"
+elif ! cmp -s "$REPO_DIR/inventory/inventory.csv" "$REPO_DIR/data/inventory.csv"; then
+    log "NOTE: data/inventory.csv differs from inventory/inventory.csv (kept as is; copy it over to apply the tracked version)"
+fi
 export QD_DEPLOY="$DEPLOY_DIR" QD_LOGS="$LOG_DIR"
 ctl() { supervisorctl -c "$DEPLOY_DIR/supervisord.conf" "$@"; }
 pidfile=/tmp/qwen-diar-supervisord.pid
