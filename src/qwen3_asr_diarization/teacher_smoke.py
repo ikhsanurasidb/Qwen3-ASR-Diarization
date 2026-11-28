@@ -159,9 +159,7 @@ class TeacherSmoke:
             for line in events.splitlines():
                 event = json.loads(line)
                 stages[event["stage"]] = event["duration_s"]
-        stop_requested = state["status"] == "training" and (
-            run / "stop-training.request"
-        ).is_file()
+        stop_requested = state["status"] == "training" and (run / "stop-training.request").is_file()
         return {**state, "stop_requested": stop_requested, "stages": stages}
 
     def request_training_stop(self, run_id: str) -> dict[str, Any]:
@@ -304,8 +302,10 @@ class TeacherSmoke:
 
     def has_draft(self, run: dict[str, Any]) -> bool:
         path = self.runs / run["run_id"] / "draft"
-        return run["status"] == "complete" and (path / "manifest.jsonl").is_file() and any(
-            (path / name).is_file() for name in ("labels.jsonl", "transcript.jsonl")
+        return (
+            run["status"] == "complete"
+            and (path / "manifest.jsonl").is_file()
+            and any((path / name).is_file() for name in ("labels.jsonl", "transcript.jsonl"))
         )
 
     def teacher_queue_summary(
@@ -328,9 +328,7 @@ class TeacherSmoke:
             "retry": len(retry),
         }
 
-    def enqueue_training_drafts(
-        self, aligner: str, teacher_mode: str = "full"
-    ) -> dict[str, int]:
+    def enqueue_training_drafts(self, aligner: str, teacher_mode: str = "full") -> dict[str, int]:
         with self.lock:
             if self.stop.is_set():
                 raise ValueError("Worker GPU sedang dihentikan.")
@@ -570,9 +568,9 @@ class TeacherSmoke:
         for state in self.history() + self.history("inference") + self.history("training"):
             if state["status"] in ACTIVE_STATUSES:
                 path = self.runs / state["run_id"]
-                requested_training_stop = state["status"] == "training" and (
-                    path / "stop-training.request"
-                ).is_file()
+                requested_training_stop = (
+                    state["status"] == "training" and (path / "stop-training.request").is_file()
+                )
                 state.update(
                     status="interrupted",
                     ended_at=time.time(),

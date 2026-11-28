@@ -337,9 +337,7 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
             raise HTTPException(404, "Run training tidak ditemukan.") from exc
 
     @app.post("/api/training/{run_id}/stop")
-    def stop_training(
-        run_id: str, x_ingest_ui: str | None = Header(None)
-    ) -> dict[str, Any]:
+    def stop_training(run_id: str, x_ingest_ui: str | None = Header(None)) -> dict[str, Any]:
         if x_ingest_ui != "1":
             raise HTTPException(403, "Permintaan harus berasal dari dashboard lokal.")
         try:

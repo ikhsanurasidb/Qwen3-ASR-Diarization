@@ -229,7 +229,9 @@ def write_diarization_labels(
     with TemporaryDirectory(prefix=".teacher-labels-", dir=destination.parent) as temporary:
         staged = Path(temporary) / "draft"
         staged.mkdir()
-        manifest_line = json.dumps(asdict(draft_episode), ensure_ascii=False, allow_nan=False) + "\n"
+        manifest_line = (
+            json.dumps(asdict(draft_episode), ensure_ascii=False, allow_nan=False) + "\n"
+        )
         labels = "".join(
             json.dumps(interval, ensure_ascii=False, allow_nan=False) + "\n"
             for interval in intervals
