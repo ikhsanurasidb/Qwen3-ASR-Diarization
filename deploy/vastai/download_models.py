@@ -10,7 +10,7 @@ from pathlib import Path
 
 from huggingface_hub import hf_hub_download, snapshot_download
 
-from qwen3_asr_diarization.model_runtime import QWEN_ALIGNER_REVISION
+from qwen3_asr_diarization.model_runtime import QWEN_ALIGNER_REVISION, prepare_slow_tokenizer
 from qwen3_asr_diarization.teacher_smoke import QWEN_REVISION, SCICOM_REVISION
 
 NEMO_REPO = "nvidia/diar_streaming_sortformer_4spk-v2.1"
@@ -47,6 +47,8 @@ def main() -> None:
             repo, revision=revision, local_dir=directory, ignore_patterns=["figures/*"]
         )
         pinned[repo] = revision
+    # Scicom ships only a fast tokenizer.json; its align.py needs the slow-tokenizer files.
+    print("scicom tokenizer:", prepare_slow_tokenizer(models / "scicom") or "ready", flush=True)
     print(f"{NEMO_REPO}@{NEMO_REVISION} -> {models / 'nemo'}", flush=True)
     hf_hub_download(NEMO_REPO, NEMO_FILE, revision=NEMO_REVISION, local_dir=models / "nemo")
     pinned[NEMO_REPO] = NEMO_REVISION
