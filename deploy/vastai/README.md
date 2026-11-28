@@ -17,16 +17,49 @@ Browser ──HTTPS──▶ Cloudflare (Access, opsional) ──tunnel──▶
 
 ## 1. Sekali saja: Cloudflare
 
-Domain `haisan.my.id` harus memakai nameserver Cloudflare (status *Active* di dashboard).
+Label menu mengikuti dokumentasi Cloudflare per akhir 2026 (Tunnels kini di **Networking**,
+tab *Public Hostname* menjadi **Routes**, Access di **Access controls**). Kerjakan urut:
+Access dibuat **sebelum** route tunnel, sesuai saran Cloudflare, agar subdomain tidak
+sempat terbuka tanpa proteksi.
 
-1. **Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared**, beri nama misalnya
-   `qwen-diar`. Di langkah instalasi, salin token panjang setelah `--token` (jangan jalankan
-   perintahnya; skrip yang menjalankan).
-2. Tab **Public Hostname → Add**: subdomain `diar`, domain `haisan.my.id`, service
-   **HTTP** `localhost:18080`. DNS dibuat otomatis.
-3. **Disarankan:** **Zero Trust → Access → Applications → Add → Self-hosted**, domain
-   `diar.haisan.my.id`, policy *Allow* untuk email Anda (login One-time PIN). Dengan ini
-   orang lain bahkan tidak sampai ke halaman login Caddy. Gratis sampai 50 pengguna.
+**1.1 Domain aktif.** Di dashboard, `haisan.my.id` harus berstatus *Active*. Jika belum,
+tambahkan domain, lalu ganti nameserver di registrar `.my.id` ke dua nameserver yang
+diberikan Cloudflare dan tunggu sampai aktif. Hapus record DNS lama bernama `diar` bila ada.
+
+**1.2 Organisasi Zero Trust (sekali per akun).** Buka **Zero Trust**, pilih *team name*
+(ID internal, mis. `haisan`), pilih paket **Free**. Cloudflare tetap meminta data pembayaran
+untuk paket Free, tetapi tidak menagih.
+
+**1.3 Login dengan kode email.** **Zero Trust → Integrations → Identity providers →
+Add new identity provider → One-time PIN**. (Untuk organisasi baru One-time PIN tidak lagi
+ditambahkan otomatis.)
+
+**1.4 Kunci subdomain dengan Access.** **Zero Trust → Access controls → Applications →
+Create new application → Self-hosted and private**:
+- Nama aplikasi bebas, mis. `qwen-diar`.
+- **Add public hostname**: subdomain `diar`, **Domain** `haisan.my.id`.
+- **Access policies → create a new policy**: action *Allow*, aturan *Include → Emails*,
+  isi email Anda (tambahkan email pembimbing bila perlu).
+- Identity provider: pilih **One-time PIN** (boleh aktifkan *Apply instant authentication*).
+- **Session Duration**: mis. 24 jam → **Create**.
+
+**1.5 Buat tunnel dan ambil token.** **Networking → Tunnels → Create a tunnel**
+(pilih *Cloudflared* bila ditanya), nama `qwen-diar` → **Create Tunnel**. Di halaman
+instalasi pilih Debian/Linux 64-bit, salin perintahnya, dan ambil **token**, yaitu string
+panjang (diawali `eyJ`) di akhir perintah. **Jangan jalankan perintahnya** di laptop; skrip
+di instance yang menjalankan `cloudflared`. Status tunnel tetap *Inactive* sampai instance
+vast.ai hidup, jadi lanjutkan saja.
+
+**1.6 Arahkan subdomain ke dashboard.** **Networking → Tunnels → qwen-diar → tab Routes →
+Add route → Published application**: subdomain `diar`, **Domain** `haisan.my.id`, path
+kosong, **Service URL** `http://localhost:18080` → **Add route**. Record DNS dibuat otomatis.
+
+**1.7 Simpan token** sebagai `CF_TUNNEL_TOKEN` di template vast.ai (langkah 3). Setelah
+instance jalan, tunnel berstatus **Healthy** di **Networking → Tunnels**. Membuka
+`https://diar.haisan.my.id` akan meminta kode email (Access), lalu login Caddy, lalu dashboard.
+
+Token setara password untuk subdomain ini. Jika bocor, hapus tunnel, buat baru (1.5–1.6), dan
+perbarui `CF_TUNNEL_TOKEN` di `/workspace/qwen-diar.env`.
 
 ## 2. Sekali saja: repo
 
@@ -138,7 +171,8 @@ semuanya, jadi backup dulu.
 
 | Gejala | Cek |
 |---|---|
-| Error 1033 / 502 di browser | `tail /workspace/logs/tunnel.log`; token salah atau hostname tunnel tidak menunjuk `http://localhost:18080` |
+| Error 1033 di browser | tunnel tidak tersambung: `tail /workspace/logs/tunnel.log`, cek token |
+| Error 502 di browser | route tunnel tidak menunjuk `http://localhost:18080`, atau Caddy mati (`status.sh`) |
 | Login terus ditolak | user/password di `/workspace/qwen-diar.env`, lalu `bash deploy/vastai/start.sh` |
 | `driver supports CUDA 12.x` saat setup | sewa host dengan Max CUDA ≥ 12.8 |
 | `dashboard did not answer` | `tail -50 /workspace/logs/app.log` |
