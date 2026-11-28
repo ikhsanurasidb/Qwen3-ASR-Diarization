@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -94,6 +95,22 @@ def native_reference(nemo: Path, wav: Path, start: int, end: int, device: str) -
     }
 
 
+class Tee:
+    """Write to the terminal and a file at the same time."""
+
+    def __init__(self, *streams) -> None:
+        self.streams = streams
+
+    def write(self, text: str) -> int:
+        for stream in self.streams:
+            stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        for stream in self.streams:
+            stream.flush()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -107,8 +124,21 @@ def main() -> int:
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--no-native", action="store_true", help="Skip the Sortformer reference.")
-    parser.add_argument("--out", type=Path)
+    parser.add_argument(
+        "--out",
+        type=Path,
+        help="JSON report path (default: runs/diagnostics/diagnose-<episode>-<source>-<time>.json); "
+        "the printed tables are saved next to it as .txt.",
+    )
     args = parser.parse_args()
+    if args.out is None:
+        source = args.checkpoint.parent.name if args.checkpoint else f"untrained-{args.untrained}"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        args.out = args.runs / "diagnostics" / f"diagnose-{args.episode}-{source}-{stamp}.json"
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    # Everything printed below is also kept in the .txt next to the JSON report.
+    log = args.out.with_suffix(".txt").open("w", encoding="utf-8")
+    sys.stdout = Tee(sys.stdout, log)
     if args.start_s % 30 or args.seconds % 30 or args.seconds <= 0:
         raise SystemExit("--start-s and --seconds must be multiples of 30")
 
@@ -187,9 +217,9 @@ def main() -> int:
             )
         )
         result["native"] = native
-    if args.out:
-        args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-        print(f"\nreport: {args.out}")
+    args.out.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(f"\nreport: {args.out}\ntables: {args.out.with_suffix('.txt')}")
+    sys.stdout.flush()
     return 0
 
 
