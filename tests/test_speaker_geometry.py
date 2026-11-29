@@ -60,8 +60,13 @@ class SpeakerGeometryTests(unittest.TestCase):
 
         from qwen3_asr_diarization.speaker_geometry import SpeakerAdapter
 
-        adapter = SpeakerAdapter(1024, kind="conv")
-        self.assertEqual(tuple(adapter(torch.randn(37, 1024)).shape), (37, 192))
+        for kind in ("linear", "dwconv", "conv"):
+            adapter = SpeakerAdapter(1024, kind=kind, kernel=9)
+            self.assertEqual(tuple(adapter(torch.randn(37, 1024)).shape), (37, 192))
+        extra = sum(p.numel() for p in SpeakerAdapter(1024, kind="dwconv").parameters()) - sum(
+            p.numel() for p in SpeakerAdapter(1024, kind="linear").parameters()
+        )
+        self.assertEqual(extra, 192 * 7 + 192)
         with self.assertRaises(ValueError):
             SpeakerAdapter(8, kind="conv", kernel=4)
 

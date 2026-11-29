@@ -203,23 +203,35 @@ def standardise(
 class SpeakerAdapter(nn.Module):
     """Qwen features -> 192-d frames where speaker identity should dominate.
 
-    kind="linear": LayerNorm + Linear (the shape of the current head adapter).
+    kind="linear": LayerNorm + Linear (the shape of the recipe v4 head adapter).
+    kind="dwconv": linear, then a residual depthwise temporal conv over `kernel` frames of
+                   the 192-d output with dropout: temporal smoothing for ~2 k extra
+                   parameters, small enough not to memorise a few dozen speakers.
     kind="conv":   LayerNorm + Linear -> GELU -> residual temporal conv over `kernel`
                    frames (7 x 80 ms ~ 0.56 s, long enough to average over phonemes but
-                   short next to a speaker turn) -> Linear.
+                   short next to a speaker turn) -> Linear. ~2-5 M parameters.
     """
 
     def __init__(
-        self, inputs: int, *, kind: str = "conv", hidden: int = 512, kernel: int = 7
+        self,
+        inputs: int,
+        *,
+        kind: str = "conv",
+        hidden: int = 512,
+        kernel: int = 7,
+        dropout: float = 0.1,
     ) -> None:
         super().__init__()
-        if kind not in {"linear", "conv"} or kernel % 2 == 0:
-            raise ValueError("kind must be linear or conv, with an odd kernel")
+        if kind not in {"linear", "dwconv", "conv"} or kernel % 2 == 0:
+            raise ValueError("kind must be linear, dwconv or conv, with an odd kernel")
         self.kind = kind
         self.norm = nn.LayerNorm(inputs)
-        if kind == "linear":
+        if kind in {"linear", "dwconv"}:
             self.project = nn.Linear(inputs, 192)
-        else:
+        if kind == "dwconv":
+            self.depthwise = nn.Conv1d(192, 192, kernel, padding=kernel // 2, groups=192)
+            self.dropout = nn.Dropout(dropout)
+        if kind == "conv":
             self.inner = nn.Linear(inputs, hidden)
             self.conv = nn.Conv1d(hidden, hidden, kernel, padding=kernel // 2)
             self.project = nn.Linear(hidden, 192)
@@ -229,6 +241,10 @@ class SpeakerAdapter(nn.Module):
         hidden = self.norm(values)
         if self.kind == "linear":
             return self.project(hidden)
+        if self.kind == "dwconv":
+            projected = self.project(hidden)
+            smoothed = self.depthwise(self.dropout(projected).T.unsqueeze(0)).squeeze(0).T
+            return projected + smoothed
         hidden = nn.functional.gelu(self.inner(hidden))
         temporal = self.conv(hidden.T.unsqueeze(0)).squeeze(0).T
         return self.project(hidden + nn.functional.gelu(temporal))

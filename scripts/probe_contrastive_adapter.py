@@ -6,11 +6,13 @@ This probe trains small adapters with a supervised contrastive loss on teacher l
 (frames of one speaker attract, other speakers repel, within one episode window) and
 measures pair AUC on episodes from shows never seen in training.
 
-Adapters: linear (the current head adapter's shape) and conv (Linear -> GELU ->
-residual temporal conv over ~0.56 s -> Linear, ~2 M parameters), each on layer 8 and on
-all six layers. NEST encoder_proj on the same test audio is the reference.
+Adapters (--kinds): linear (LayerNorm + Linear, the recipe v4 head adapter), dwconv
+(linear + residual depthwise temporal conv with dropout, ~2 k extra parameters) and
+conv (Linear -> GELU -> temporal conv -> Linear, ~2-5 M parameters, overfits on few
+speakers). Inputs (--inputs): layer 8 by default; all layers needs ~6x the memory.
+NEST encoder_proj on the same test audio is the reference.
 
-    .venv-gpu/bin/python scripts/probe_contrastive_adapter.py
+    .venv-gpu/bin/python scripts/probe_contrastive_adapter.py --fit-episodes 70
 
 Read "pairAUC 1s" on the test shows: close to NEST (>= ~0.75) means integrate this
 adapter as a contrastive stage 0 before diarization training; stuck near 0.65 means
@@ -47,6 +49,7 @@ from qwen3_asr_diarization.teacher_smoke import QWEN_REVISION, TeacherSmoke
 from qwen3_asr_diarization.training import NORM_FLOOR
 
 INPUTS = {"layer08": (8,), "all layers": FEATURE_LAYERS}
+KINDS = ("linear", "dwconv", "conv")
 
 
 def main() -> int:
@@ -58,6 +61,15 @@ def main() -> int:
     parser.add_argument("--every", type=int, default=250, help="Evaluate every N steps.")
     parser.add_argument("--seed", type=int, default=19)
     parser.add_argument("--no-nest", action="store_true", help="Skip the NEST reference.")
+    parser.add_argument(
+        "--inputs",
+        nargs="+",
+        choices=list(INPUTS),
+        default=["layer08"],
+        help="'all layers' needs ~6x the memory; keep --fit-episodes small with it.",
+    )
+    parser.add_argument("--kinds", nargs="+", choices=KINDS, default=["linear", "dwconv"])
+    parser.add_argument("--kernel", type=int, default=9, help="dwconv/conv kernel in frames.")
     parser.add_argument("--data-root", type=Path, default=Path("data"))
     parser.add_argument("--runs", type=Path, default=Path("runs"))
     parser.add_argument("--device", default="cuda:0")
@@ -101,7 +113,7 @@ def main() -> int:
         by_episode,
         audio_root=teacher.audio,
         qwen=qwen,
-        layers=FEATURE_LAYERS,
+        layers=sorted({layer for name in args.inputs for layer in INPUTS[name]}),
         minutes=args.minutes,
         device=args.device,
         nest=nest,
@@ -113,6 +125,8 @@ def main() -> int:
         torch.cuda.empty_cache()
     print(f"encoded {len(data)} episodes in {time.perf_counter() - started:.0f} s", flush=True)
     standardise(data, [e.episode_id for e in fit], NORM_FLOOR)
+    for item in data.values():
+        del item["layers"]  # only the standardised copy is used from here on
 
     def inputs(item, layers):
         return torch.cat([item["norm"][k] for k in layers], dim=1)
@@ -129,6 +143,7 @@ def main() -> int:
     references = {
         f"raw {name} (standardised)": test_scores(lambda x: x, layers)
         for name, layers in INPUTS.items()
+        if name in args.inputs
     }
     if not args.no_nest:
         segment = [pair_auc(data[e.episode_id]["nest"], data[e.episode_id]["labels"]) for e in test]
@@ -142,11 +157,14 @@ def main() -> int:
         }
 
     results = {}
-    for name, layers in INPUTS.items():
+    for name in args.inputs:
+        layers = INPUTS[name]
         training = [(inputs(data[e.episode_id], layers), data[e.episode_id]["labels"]) for e in fit]
-        for kind in ("linear", "conv"):
+        for kind in args.kinds:
             label = f"{kind} adapter · {name}"
-            adapter = SpeakerAdapter(training[0][0].shape[1], kind=kind).to(args.device)
+            adapter = SpeakerAdapter(training[0][0].shape[1], kind=kind, kernel=args.kernel).to(
+                args.device
+            )
             parameters = sum(p.numel() for p in adapter.parameters())
             print(f"\ntraining {label} ({parameters / 1e6:.1f} M parameters)", flush=True)
 
