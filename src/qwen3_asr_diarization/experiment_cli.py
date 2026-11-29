@@ -80,6 +80,17 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Only report a flat output instead of stopping the run.",
     )
+    train.add_argument(
+        "--init-from",
+        type=Path,
+        help="Start a new run from this checkpoint's weights and input statistics (fresh "
+        "optimizer and LR schedule; --variant and --adapter-kind must match it).",
+    )
+    train.add_argument(
+        "--head-lr",
+        type=float,
+        help="Learning rate of the pretrained transformer and classifier (default 5e-5).",
+    )
     train.add_argument("--update-report", type=Path, help="Write saved optimizer updates to JSONL.")
     train.add_argument("--stop-file", type=Path, help="Stop after the current saved update.")
     train.add_argument(
@@ -261,6 +272,8 @@ def run_training_command(args: argparse.Namespace) -> int:
             contrastive_frames=args.contrastive_frames,
             adapter_norm=not args.no_adapter_norm,
             adapter_kind=args.adapter_kind,
+            init_from=args.init_from,
+            head_lr=args.head_lr,
             stop_requested=(lambda: args.stop_file is not None and args.stop_file.is_file()),
         )
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))

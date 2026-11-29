@@ -624,6 +624,8 @@ class TeacherSmoke:
         contrastive_updates: int = 3000,
         contrastive_weight: float = 0.2,
         adapter_kind: str = "dwconv",
+        init_from: str | None = None,
+        head_lr: float | None = None,
     ) -> dict[str, Any]:
         # Store the effective schedule horizon so a resume can pass exactly the same one.
         total_updates = total_updates or updates
@@ -633,6 +635,10 @@ class TeacherSmoke:
             raise ValueError("Jenis adapter tidak dikenal.")
         if contrastive_weight < 0:
             raise ValueError("Bobot kontrastif tidak boleh negatif.")
+        if head_lr is not None and head_lr <= 0:
+            raise ValueError("LR head harus positif.")
+        if init_from and mode == "resume":
+            raise ValueError("Mulai dari checkpoint hanya untuk run baru, bukan resume.")
         if mode != "resume" and total_updates <= contrastive_updates:
             raise ValueError(
                 "Total update (jumlah update atau total jadwal) harus lebih besar dari "
@@ -643,6 +649,19 @@ class TeacherSmoke:
             if self.missing_models("training"):
                 raise ValueError("Snapshot Qwen ASR atau NeMo belum lengkap.")
             parent = None
+            initial = None
+            if init_from:
+                if not init_from.startswith("training-"):
+                    raise ValueError("Pilih run training yang punya checkpoint.")
+                initial = self.state(init_from)
+                if (
+                    not (self.runs / init_from / "head.pt").is_file()
+                    or initial["status"] in ACTIVE_STATUSES
+                ):
+                    raise ValueError("Checkpoint awal belum tersedia.")
+                # The trainer requires the same head shape as the initial checkpoint.
+                variant = initial["variant"]
+                adapter_kind = initial.get("adapter_kind", "linear")
             if mode == "smoke":
                 draft = next(
                     (run for run in self.training_drafts() if run["run_id"] == source), None
@@ -691,6 +710,8 @@ class TeacherSmoke:
                 contrastive_updates = parent.get("contrastive_updates", 0)
                 contrastive_weight = parent.get("contrastive_weight", 0.0)
                 adapter_kind = parent.get("adapter_kind", "linear")
+                head_lr = parent.get("head_lr")
+                init_from = parent.get("init_from")
             destination = self.runs / f"training-{episode}-{uuid4().hex[:12]}"
             destination.mkdir(parents=True, exist_ok=False)
             if mode == "teacher-corpus":
@@ -713,6 +734,8 @@ class TeacherSmoke:
                 shutil.copyfile(labels, destination / "labels.jsonl")
             if parent:
                 shutil.copyfile(self.runs / parent["run_id"] / "head.pt", destination / "head.pt")
+            if initial:
+                shutil.copyfile(self.runs / initial["run_id"] / "head.pt", destination / "init.pt")
             return self.launch(
                 destination,
                 {
@@ -733,6 +756,8 @@ class TeacherSmoke:
                     "contrastive_updates": contrastive_updates,
                     "contrastive_weight": contrastive_weight,
                     "adapter_kind": adapter_kind,
+                    "init_from": init_from,
+                    "head_lr": head_lr,
                 },
             )
 
@@ -921,6 +946,12 @@ class TeacherSmoke:
                     if "total_updates" in state
                     else ()
                 ),
+                *(
+                    ("--init-from", str(path / "init.pt"))
+                    if state.get("init_from") and state["mode"] != "resume"
+                    else ()
+                ),
+                *(("--head-lr", str(state["head_lr"])) if state.get("head_lr") else ()),
                 "--teacher-labels",
                 "--update-report",
                 str(path / "updates.jsonl"),

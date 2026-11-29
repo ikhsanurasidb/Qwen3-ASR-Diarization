@@ -173,6 +173,92 @@ class RecipeTests(unittest.TestCase):
             self.assertIsInstance(model.head.adapter_norm, torch.nn.Identity)
             self.assertIsNone(model.head.adapter_temporal)
 
+    def test_init_from_starts_a_fresh_schedule_with_a_new_head_lr(self) -> None:
+        import torch
+
+        from qwen3_asr_diarization.training import FixtureEncoder, train
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, labels = write_corpus(root)
+            common = {
+                "manifest": manifest,
+                "intervals": labels,
+                "audio_root": root,
+                "encoder": FixtureEncoder(),
+                "variant": "weighted",
+                "device": "cpu",
+                "dtype": "float32",
+                "nemo": None,
+                "fixture": True,
+                "accumulation": 1,
+                "seed": 3,
+                "teacher_labels": True,
+                "window_s": 30,
+                "stride_s": 30,
+                "contrastive_frames": 64,
+                "norm_windows": 2,
+            }
+            source = root / "source.pt"
+            train(
+                checkpoint=source,
+                updates=3,
+                resume=False,
+                contrastive_updates=2,
+                freeze_updates=0,
+                warmup_updates=1,
+                **common,
+            )
+            initial = torch.load(source, map_location="cpu", weights_only=True)
+
+            follow = root / "follow.pt"
+            settings = {
+                "contrastive_updates": 0,
+                "freeze_updates": 0,
+                "warmup_updates": 1,
+                "total_updates": 4,
+                "head_lr": 2e-4,
+            }
+            reports = train(
+                checkpoint=follow,
+                updates=2,
+                resume=False,
+                init_from=source,
+                **settings,
+                **common,
+            )
+            # Diarization from the first update, numbered from 1 on a fresh schedule.
+            self.assertEqual([r["update"] for r in reports], [1, 2])
+            self.assertEqual({r["stage"] for r in reports}, {"diarization"})
+            self.assertIn("head.transformer", reports[0]["gradient_groups"])
+            state = torch.load(follow, map_location="cpu", weights_only=True)
+            self.assertEqual(state["config"]["learning_rates"]["head"], 2e-4)
+            self.assertEqual(len(state["config"]["init_sha256"]), 64)
+            # Input statistics come from the initial checkpoint, not a new measurement.
+            self.assertTrue(
+                torch.equal(
+                    state["model"]["representation.mean"],
+                    initial["model"]["representation.mean"],
+                )
+            )
+            head_group = next(g for g in state["optimizer"]["param_groups"] if g["name"] == "head")
+            self.assertAlmostEqual(head_group["lr"], 2e-4 * reports[-1]["lr_factor"])
+
+            # A resume inherits the initial checkpoint and the head learning rate.
+            settings.pop("head_lr")
+            resumed = train(checkpoint=follow, updates=2, resume=True, **settings, **common)
+            self.assertEqual([r["update"] for r in resumed], [3, 4])
+            with self.assertRaisesRegex(ValueError, "adapter_kind"):
+                train(
+                    checkpoint=root / "other.pt",
+                    updates=1,
+                    resume=False,
+                    init_from=source,
+                    adapter_kind="linear",
+                    **settings,
+                    **common,
+                )
+
     def test_dwconv_streaming_matches_the_whole_grid(self) -> None:
         import torch
 

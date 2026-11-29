@@ -342,6 +342,8 @@ def train(
     contrastive_frames: int = 768,
     adapter_norm: bool = True,
     adapter_kind: str = "dwconv",
+    init_from: Path | None = None,
+    head_lr: float | None = None,
 ) -> list[dict[str, Any]]:
     """Train the adapter (and, after freeze_updates, the pretrained head) on Qwen features.
 
@@ -351,6 +353,11 @@ def train(
     head stays frozen for their first `freeze_updates`, and the learning-rate schedule spans
     the diarization updates up to `total_updates` (default: this run's updates), so a run
     split into resumes keeps one schedule when every part passes the same total.
+
+    `init_from` starts a new run from another checkpoint's weights and input statistics
+    (fresh optimizer and schedule; the variant and adapter must match). `head_lr` replaces
+    the pretrained transformer/classifier learning rate. A resume inherits both from the
+    checkpoint when they are not given.
     """
     if min(updates, accumulation) <= 0:
         raise ContractError("updates and accumulation must be positive")
@@ -363,8 +370,23 @@ def train(
         raise ContractError("invalid contrastive settings")
     if total_updates <= contrastive_updates:
         raise ContractError("total_updates must exceed contrastive_updates")
+    if head_lr is not None and head_lr <= 0:
+        raise ContractError("head_lr must be positive")
     if checkpoint.exists() and not resume:
         raise ContractError("checkpoint already exists; use --resume or choose a new file")
+    if init_from is not None and resume:
+        raise ContractError("init_from starts a new run; it cannot be combined with resume")
+    stored_config: dict[str, Any] = {}
+    if resume:
+        stored_config = torch.load(checkpoint, map_location="cpu", weights_only=True)["config"]
+    learning_rates = dict(LEARNING_RATES)
+    if head_lr is not None:
+        learning_rates["head"] = head_lr
+    elif resume and "learning_rates" in stored_config:
+        learning_rates = dict(stored_config["learning_rates"])
+    init_sha256 = (
+        sha256_file(init_from) if init_from is not None else stored_config.get("init_sha256")
+    )
     torch.manual_seed(seed)
     if device == "cpu":
         torch.set_num_threads(min(4, torch.get_num_threads()))
@@ -424,14 +446,15 @@ def train(
         "manifest_sha256": sha256_file(manifest),
         "labels_sha256": sha256_file(intervals),
         "nemo_sha256": sha256_file(nemo) if nemo else None,
-        "learning_rates": LEARNING_RATES,
+        "learning_rates": learning_rates,
+        "init_sha256": init_sha256,
         "torch_version": str(torch.__version__),
     }
 
     state = None
     if resume:
         model, state = restore_head(checkpoint, device=device, nemo=nemo, fixture=fixture)
-        stored_config = {"teacher_labels": False, **state["config"]}
+        stored_config = {"teacher_labels": False, "init_sha256": None, **state["config"]}
         if stored_config.get("head_recipe") != HEAD_RECIPE:
             raise ContractError(
                 f"checkpoint uses recipe {stored_config.get('head_recipe')}; resume needs "
@@ -447,6 +470,31 @@ def train(
                 "resume requires the same training configuration and input hashes; "
                 f"different: {', '.join(changed)}"
             )
+    elif init_from is not None:
+        model, source = restore_head(init_from, device=device, nemo=nemo, fixture=fixture)
+        source_config = {
+            "variant": "",
+            "stream": None,
+            "adapter_norm": False,
+            "adapter_kind": "linear",
+            **source["config"],
+        }
+        expected = {
+            "variant": variant,
+            "stream": config["stream"],
+            "adapter_norm": adapter_norm,
+            "adapter_kind": adapter_kind,
+        }
+        different = sorted(k for k, v in expected.items() if source_config[k] != v)
+        if different:
+            raise ContractError(
+                f"init_from checkpoint differs in {', '.join(different)}; use its settings"
+            )
+        print(
+            f"weights and input statistics from {init_from} "
+            f"(recipe {source_config.get('head_recipe')}, update {source.get('update')})",
+            flush=True,
+        )
     else:
         head = build_head(
             stream,
@@ -486,7 +534,7 @@ def train(
         {"name": "head", "params": model.head.classifier.parameters()},
         {"name": "representation", "params": model.representation.parameters()},
     ]
-    optimizer = torch.optim.AdamW(groups, lr=LEARNING_RATES["adapter"])
+    optimizer = torch.optim.AdamW(groups, lr=learning_rates["adapter"])
     model.train()
     cursor = 0
     start_update = 0
@@ -519,7 +567,7 @@ def train(
                 total=total_updates - contrastive_updates,
             )
             for group in optimizer.param_groups:
-                group["lr"] = LEARNING_RATES[group["name"]] * factor
+                group["lr"] = learning_rates[group["name"]] * factor
         optimizer.zero_grad(set_to_none=True)
         denominator = 0
         loss_sum = 0.0

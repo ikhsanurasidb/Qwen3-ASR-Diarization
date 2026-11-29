@@ -88,8 +88,10 @@
       <label id="contrastive_updates-field" title="Tahap 0: hanya adapter yang dilatih dengan loss kontrastif speaker, satu window per update. Ikut dihitung dalam Jumlah update.">Tahap kontrastif (update)<input id="contrastive_updates" type="number" min="0" step="1" value="3000" required></label>
       <label id="adapter_kind-field" title="dwconv: adapter linear + konvolusi temporal depthwise 9 frame (±320 ms). Probe: pair AUC per frame 0,65 vs 0,57 untuk linear.">Adapter<select id="adapter_kind"><option value="dwconv" selected>dwconv</option><option value="linear">linear</option></select></label>
       <label id="contrastive_weight-field" title="Bobot loss kontrastif tambahan selama training diarization (0 = mati).">Bobot kontrastif<input id="contrastive_weight" type="number" min="0" step="any" value="0.2" required></label>
+      <label id="head_lr-field" title="Learning rate transformer + classifier pretrained. Kosong = 5e-5.">LR head<input id="head_lr" type="number" min="0" step="any" placeholder="5e-5"></label>
       <label id="total_updates-field">Total update jadwal LR<input id="total_updates" type="number" min="1" step="1" placeholder="= jumlah update"></label>
       <label id="seed-field">Seed<input id="seed" type="number" step="1" value="19" required></label>
+      <label id="init_from-field" class="wide" title="Run baru dimulai dari bobot dan statistik input checkpoint ini (optimizer dan jadwal LR baru). Varian dan adapter mengikuti checkpoint.">Mulai dari checkpoint<select id="init_from"><option value="">Tidak (head pretrained NeMo)</option></select></label>
       <label id="source-field" class="wide"><span id="source-label">Draf teacher</span><select id="source"><option value="">Pilih draf</option></select></label>
       <div class="actions">
         <button id="start" class="primary" disabled>Mulai training</button>
@@ -127,7 +129,7 @@
   const modes = {smoke: "Smoke test", corpus: "Korpus", "teacher-corpus": "Teacher train-only", resume: "Resume"};
   const statuses = {training: "Berjalan", complete: "Selesai", failed: "Gagal", interrupted: "Terhenti"};
   let state, selectedRun;
-  let formKey = "", historyKey = "", pending = false;
+  let formKey = "", initFormKey = "", historyKey = "", pending = false;
 
   function showError(error) { $("message").textContent = error.message; }
 
@@ -168,11 +170,25 @@
         ...sources.map(([id, title]) => new Option(title, id)));
       $("source").value = sources.some(([id]) => id === value) ? value : "";
     }
+    const initial = runs.filter(run => run.checkpoint_ready).map(run =>
+      [run.run_id, run.episode_id + " · " + run.variant + " · " + (run.adapter_kind ?? "linear") + " · " + run.run_id]);
+    const initKey = JSON.stringify(initial);
+    if (initKey !== initFormKey) {
+      initFormKey = initKey;
+      const value = $("init_from").value;
+      $("init_from").replaceChildren(new Option("Tidak (head pretrained NeMo)", ""),
+        ...initial.map(([id, title]) => new Option(title, id)));
+      $("init_from").value = initial.some(([id]) => id === value) ? value : "";
+    }
+    const fromCheckpoint = !resume && !!$("init_from").value;
     $("source-label").textContent = resume ? "Run dengan checkpoint" : "Draf teacher";
     $("source-field").hidden = mode === "corpus" || mode === "teacher-corpus";
-    for (const id of ["variant", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates", "contrastive_updates", "contrastive_weight", "adapter_kind"]) {
+    for (const id of ["variant", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates", "contrastive_updates", "contrastive_weight", "adapter_kind", "head_lr", "init_from"]) {
       $(id + "-field").hidden = resume;
       $(id).disabled = resume;
+    }
+    for (const id of ["variant", "adapter_kind"]) {
+      $(id).disabled = resume || fromCheckpoint;  // taken from the initial checkpoint
     }
     $("start").disabled = pending || gpu_busy || !!missing_models.length ||
       (mode === "corpus" ? !!corpus_problems.length
@@ -186,6 +202,7 @@
       mode === "corpus" && corpus_problems.length ? "Mode ini menunggu berkas H02: manifest, label train, dan split lock." : "",
       resume ? "Jumlah update dihitung sebagai tambahan. Varian, seed, akumulasi, dan jadwal LR mengikuti run asal (hanya run resep v3)." : "",
       !resume ? "Jumlah update = tahap kontrastif + update diarization (mis. 3000 + 2075 = 5075 untuk 5 epoch dengan akumulasi 8). Untuk dilatih per bagian dengan resume, isi Total update jadwal LR dengan total keseluruhan." : "",
+      fromCheckpoint ? "Varian dan adapter mengikuti checkpoint awal. Untuk hanya melanjutkan diarization, isi Tahap kontrastif 0 dan Head beku 0." : "",
       gpu_busy ? "Worker GPU sedang berjalan. Halaman bisa dimuat ulang." : ""
     ].filter(Boolean).join(" ");
 
@@ -313,7 +330,8 @@
   $("config").onsubmit = async event => {
     event.preventDefault();
     const query = new URLSearchParams(Object.fromEntries(
-      ["mode", "source", "variant", "updates", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates", "contrastive_updates", "contrastive_weight", "adapter_kind"]
+      ["mode", "source", "variant", "updates", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates", "contrastive_updates", "contrastive_weight", "adapter_kind", "head_lr", "init_from"]
+        .filter(id => !$(id).disabled)
         .map(id => [id, $(id).value]).filter(([, value]) => value !== "")
     ));
     pending = true;
