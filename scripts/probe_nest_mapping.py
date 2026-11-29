@@ -24,10 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import sys
-import time
-import wave
 from collections import defaultdict
 from pathlib import Path
 
@@ -39,80 +36,18 @@ from qwen3_asr_diarization.grid import FRAME_SAMPLES, SAMPLE_RATE
 from qwen3_asr_diarization.model_adapters import FEATURE_LAYERS
 from qwen3_asr_diarization.model_runtime import load_qwen
 from qwen3_asr_diarization.report_files import report_path, tee_stdout
-from qwen3_asr_diarization.speaker_probe import segment_runs, speaker_frames
+from qwen3_asr_diarization.speaker_geometry import (
+    load_episodes,
+    pair_auc,
+    r2,
+    ridge,
+    split_by_show,
+    stack_context,
+    standardise,
+)
+from qwen3_asr_diarization.speaker_probe import speaker_frames
 from qwen3_asr_diarization.teacher_smoke import QWEN_REVISION, TeacherSmoke
-from qwen3_asr_diarization.training import NORM_FLOOR, layer_grids, restore_head
-
-CHUNK_S = 180  # NEST is run offline per chunk to bound memory
-
-
-def nest_embeddings(model, wav: Path, end: int, device: str) -> torch.Tensor:
-    """Sortformer encoder_proj output on the 80 ms grid for [0, end)."""
-    chunk = CHUNK_S * SAMPLE_RATE
-    parts = []
-    with wave.open(str(wav), "rb") as handle:
-        for start in range(0, end, chunk):
-            stop = min(end, start + chunk)
-            handle.setpos(start)
-            raw = handle.readframes(stop - start)
-            audio = torch.frombuffer(bytearray(raw), dtype=torch.int16).float().div(32768)
-            audio = audio[None].to(device)
-            length = torch.tensor([audio.shape[1]], device=device)
-            with torch.inference_mode():
-                signal, signal_length = model.process_signal(
-                    audio_signal=audio, audio_signal_length=length
-                )
-                embeddings, _ = model.frontend_encoder(signal, signal_length)
-            expected = (stop - start + FRAME_SAMPLES - 1) // FRAME_SAMPLES
-            values = embeddings[0, :expected].float()
-            if len(values) < expected:  # pad a short tail by repeating the last frame
-                values = torch.cat([values, values[-1:].expand(expected - len(values), -1)])
-            parts.append(values)
-    return torch.cat(parts)
-
-
-def stack_context(values: torch.Tensor, context: int) -> torch.Tensor:
-    """Concatenate frames t-context..t+context (edges repeated)."""
-    if not context:
-        return values
-    padded = torch.cat([values[:1].expand(context, -1), values, values[-1:].expand(context, -1)])
-    return torch.cat([padded[i : i + len(values)] for i in range(2 * context + 1)], dim=1)
-
-
-def ridge(x: torch.Tensor, y: torch.Tensor, alpha: float) -> torch.Tensor:
-    x = x.double()
-    gram = x.T @ x
-    gram.diagonal().add_(alpha * gram.diagonal().mean())
-    return torch.linalg.solve(gram, x.T @ y.double()).float()
-
-
-def r2(prediction: torch.Tensor, target: torch.Tensor, mean: torch.Tensor) -> float:
-    residual = (target - prediction).square().sum()
-    total = (target - mean).square().sum()
-    return float(1 - residual / total)
-
-
-def pair_auc(values: torch.Tensor, labelled, *, max_segments: int = 1500, seed: int = 0) -> float:
-    """Same-speaker vs different-speaker cosine AUC over ~1 s single-speaker segments."""
-    chunks = segment_runs(labelled.index, labelled.label)
-    if len(chunks) > max_segments:
-        chunks = random.Random(seed).sample(chunks, max_segments)
-    index = labelled.index.to(values.device)
-    centred = values - values.mean(0)  # remove the episode offset before cosine
-    means = torch.stack([centred[index[c.to(values.device)]].mean(0) for c in chunks])
-    speakers = torch.stack([labelled.label[c[0]] for c in chunks]).to(values.device)
-    unit = torch.nn.functional.normalize(means, dim=1)
-    similarity = unit @ unit.T
-    upper = torch.triu(torch.ones_like(similarity, dtype=torch.bool), diagonal=1)
-    same = (speakers[:, None] == speakers[None, :]) & upper
-    different = (speakers[:, None] != speakers[None, :]) & upper
-    positive, negative = similarity[same], similarity[different]
-    if not len(positive) or not len(negative):
-        return float("nan")
-    scores = torch.cat([positive, negative])
-    ranks = scores.argsort().argsort().double() + 1
-    wins = ranks[: len(positive)].sum() - len(positive) * (len(positive) + 1) / 2
-    return float(wins / (len(positive) * len(negative)))
+from qwen3_asr_diarization.training import NORM_FLOOR, restore_head
 
 
 def main() -> int:
@@ -139,19 +74,12 @@ def main() -> int:
     frames_limit = end_limit // FRAME_SAMPLES
 
     # Held-out episodes come from shows that are not in the fit set.
-    usable = [
-        e for e in episodes if speaker_frames(by_episode[e.episode_id], frames_limit) is not None
-    ]
-    shows: dict[str, list] = defaultdict(list)
-    for episode in usable:
-        shows[episode.show_id].append(episode)
-    order = sorted(shows, key=lambda show: -len(shows[show]))
-    test = [shows[show][0] for show in order[-args.test_episodes :]]
-    fit = []
-    for round_index in range(max(len(v) for v in shows.values()) if shows else 0):
-        for show in order[: -args.test_episodes or None]:
-            if len(fit) < args.fit_episodes and round_index < len(shows[show]):
-                fit.append(shows[show][round_index])
+    fit, test = split_by_show(
+        episodes,
+        lambda e: speaker_frames(by_episode[e.episode_id], frames_limit) is not None,
+        args.fit_episodes,
+        args.test_episodes,
+    )
     if len(fit) < 2 or len(test) < 1:
         raise SystemExit("need at least 2 fit and 1 test episode with two labelled speakers")
     print(f"fit : {', '.join(f'{e.episode_id} ({e.show_id})' for e in fit)}")
@@ -172,35 +100,18 @@ def main() -> int:
         )
         adapter_model.eval()
 
-    data = {}
-    for episode in [*fit, *test]:
-        started = time.perf_counter()
-        wav = teacher.audio / episode.audio_path
-        with wave.open(str(wav), "rb") as handle:
-            end = min(end_limit, handle.getnframes())
-        end -= end % (30 * SAMPLE_RATE)  # whole 30 s blocks keep both grids aligned
-        with torch.inference_mode():
-            layers = layer_grids(qwen, wav, 0, end, FEATURE_LAYERS, args.device)
-            target = nest_embeddings(nest, wav, end, args.device)
-        frames = min(len(target), len(layers[FEATURE_LAYERS[0]]))
-        data[episode.episode_id] = {
-            "layers": {k: v[:frames].float() for k, v in layers.items()},
-            "nest": target[:frames],
-            "labels": speaker_frames(by_episode[episode.episode_id], frames),
-        }
-        print(
-            f"{episode.episode_id}: {frames} frames in {time.perf_counter() - started:.0f} s",
-            flush=True,
-        )
-
-    # Standardise each layer with fit-set statistics (as training does).
-    stats = {}
-    for layer in FEATURE_LAYERS:
-        values = torch.cat([data[e.episode_id]["layers"][layer] for e in fit])
-        mean, std = values.mean(0), values.std(0)
-        stats[layer] = (mean, torch.maximum(std, NORM_FLOOR * std.median()))
-    for item in data.values():
-        item["norm"] = {k: (v - stats[k][0]) / stats[k][1] for k, v in item["layers"].items()}
+    data = load_episodes(
+        [*fit, *test],
+        by_episode,
+        audio_root=teacher.audio,
+        qwen=qwen,
+        layers=FEATURE_LAYERS,
+        minutes=args.minutes,
+        device=args.device,
+        nest=nest,
+        log=lambda line: print(line, flush=True),
+    )
+    standardise(data, [e.episode_id for e in fit], NORM_FLOOR)
 
     feature_sets = {
         "layer08": ((8,), 0),
