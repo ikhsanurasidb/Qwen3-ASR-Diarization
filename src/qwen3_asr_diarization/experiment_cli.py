@@ -53,6 +53,23 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
         help="Training windows used to measure per-channel feature mean/std (0 disables).",
     )
     train.add_argument(
+        "--contrastive-updates",
+        type=int,
+        default=1500,
+        help="Stage 0: adapter-only speaker-contrastive updates (one window each) before "
+        "diarization; counted in --updates and --total-updates.",
+    )
+    train.add_argument(
+        "--contrastive-weight",
+        type=float,
+        default=0.2,
+        help="Weight of the auxiliary contrastive loss during diarization (0 disables).",
+    )
+    train.add_argument("--contrastive-frames", type=int, default=768)
+    train.add_argument(
+        "--no-adapter-norm", action="store_true", help="Omit the LayerNorm before the adapter."
+    )
+    train.add_argument(
         "--no-collapse-stop",
         action="store_true",
         help="Only report a flat output instead of stopping the run.",
@@ -233,6 +250,10 @@ def run_training_command(args: argparse.Namespace) -> int:
             clip_norm=args.clip_norm,
             norm_windows=args.norm_windows,
             collapse_stop=not args.no_collapse_stop,
+            contrastive_updates=args.contrastive_updates,
+            contrastive_weight=args.contrastive_weight,
+            contrastive_frames=args.contrastive_frames,
+            adapter_norm=not args.no_adapter_norm,
             stop_requested=(lambda: args.stop_file is not None and args.stop_file.is_file()),
         )
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))

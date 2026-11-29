@@ -79,7 +79,7 @@ class RecipeTests(unittest.TestCase):
         self.assertLess(float(values.mean(0).abs().max()), 1e-4)
         self.assertAlmostEqual(float(values.std(0).mean()), 1.0, places=4)
 
-    def test_train_freezes_the_head_reports_stages_and_resumes(self) -> None:
+    def test_train_runs_contrastive_stage_then_frozen_then_joint_and_resumes(self) -> None:
         import torch
 
         from qwen3_asr_diarization.training import (
@@ -109,17 +109,33 @@ class RecipeTests(unittest.TestCase):
                 "teacher_labels": True,
                 "window_s": 30,
                 "stride_s": 30,
-                "freeze_updates": 2,
+                "contrastive_updates": 2,
+                "contrastive_frames": 64,
+                "freeze_updates": 1,
                 "warmup_updates": 1,
-                "total_updates": 5,
+                "total_updates": 7,
                 "norm_windows": 2,
             }
-            reports = train(updates=3, resume=False, **common)
-            self.assertEqual([r["head_frozen"] for r in reports], [True, True, False])
-            # Frozen updates train the adapter only; the head joins after the warmup.
-            self.assertNotIn("head.transformer", reports[0]["gradient_groups"])
-            self.assertIn("head.adapter", reports[0]["gradient_groups"])
-            self.assertIn("head.transformer", reports[2]["gradient_groups"])
+            reports = train(updates=4, resume=False, **common)
+            self.assertEqual(
+                [r["stage"] for r in reports],
+                ["contrastive", "contrastive", "diarization", "diarization"],
+            )
+            self.assertEqual([r["head_frozen"] for r in reports], [True, True, True, False])
+            # Stage 0 trains only the adapter (with its LayerNorm) on the contrastive loss.
+            stage0 = reports[0]
+            self.assertIsNone(stage0["loss"])
+            self.assertGreater(stage0["contrastive_loss"], 0)
+            self.assertEqual(
+                [g for g in stage0["gradient_groups"] if g.startswith("head.")],
+                ["head.adapter", "head.adapter_norm"],
+            )
+            self.assertIn("adapter_pair_auc", stage0["diagnostics"])
+            # Diarization keeps the auxiliary contrastive term; the head joins after freezing.
+            self.assertGreater(reports[2]["loss"], 0)
+            self.assertIsNotNone(reports[2]["contrastive_loss"])
+            self.assertNotIn("head.transformer", reports[2]["gradient_groups"])
+            self.assertIn("head.transformer", reports[3]["gradient_groups"])
             diagnostics = reports[-1]["diagnostics"]
             for stage in ("input", "adapter", "transformer.out"):
                 self.assertGreaterEqual(diagnostics[stage]["temporal_std"], 0)
@@ -129,22 +145,28 @@ class RecipeTests(unittest.TestCase):
 
             state = torch.load(checkpoint, map_location="cpu", weights_only=True)
             self.assertEqual(state["config"]["head_recipe"], HEAD_RECIPE)
+            self.assertIn("head.adapter_norm.weight", state["model"])
             mean = state["model"]["representation.mean"]
             self.assertEqual(tuple(mean.shape), (5, 1024))
             self.assertGreater(float(mean.abs().sum()), 0)  # statistics were measured
 
-            resumed = train(updates=2, resume=True, **common)
-            self.assertEqual([r["update"] for r in resumed], [4, 5])
+            resumed = train(updates=3, resume=True, **common)
+            self.assertEqual([r["update"] for r in resumed], [5, 6, 7])
             self.assertAlmostEqual(resumed[-1]["lr_factor"], 0.1)
             with self.assertRaisesRegex(ValueError, "total_updates"):
                 train(updates=1, resume=True, **{**common, "total_updates": 9})
 
-            # Checkpoints from older recipes still load for inference with identity stats.
+            # Checkpoints from older recipes (no input statistics, no adapter LayerNorm)
+            # still load for inference.
             state["model"].pop("representation.mean")
             state["model"].pop("representation.std")
+            for key in ("head.adapter_norm.weight", "head.adapter_norm.bias"):
+                state["model"].pop(key)
+            state["config"]["adapter_norm"] = False
             torch.save(state, root / "old.pt")
             model, _ = restore_head(root / "old.pt", device="cpu", nemo=None, fixture=True)
             self.assertEqual(float(model.representation.std.min()), 1.0)
+            self.assertIsInstance(model.head.adapter_norm, torch.nn.Identity)
 
     def test_collapse_monitor_stops_on_a_flat_output_and_warns_on_one_speaker(self) -> None:
         from qwen3_asr_diarization.head_diagnostics import CollapseMonitor

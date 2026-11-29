@@ -90,8 +90,12 @@ class SharedHead(nn.Module):
         config: StreamConfig,
         *,
         native_cache: Any = None,
+        adapter_norm: bool = False,
     ) -> None:
         super().__init__()
+        # Recipe v4 puts a LayerNorm before the adapter (the shape the speaker-contrastive
+        # probe validated). Identity keeps the state dict of earlier checkpoints unchanged.
+        self.adapter_norm: nn.Module = nn.LayerNorm(1024) if adapter_norm else nn.Identity()
         self.adapter = nn.Linear(1024, 192)
         self.transformer = transformer
         self.classifier = classifier
@@ -106,6 +110,10 @@ class SharedHead(nn.Module):
         if self.native_cache is not None:
             self.native_cache.train(mode)
         return self
+
+    def project(self, values: Tensor) -> Tensor:
+        """Qwen feature frames (..., 1024) -> head embeddings (..., 192)."""
+        return self.adapter(self.adapter_norm(values))
 
     def initial_state(self, example: Tensor, use_cache: bool) -> StreamState:
         empty = example.new_zeros((1, 0, 192))
@@ -125,7 +133,7 @@ class SharedHead(nn.Module):
         if not 0 < len(core) <= self.config.core or len(right) > self.config.right:
             raise ContractError("core or right context is outside streaming config")
 
-        projected = self.adapter(torch.cat((core, right), dim=0)).unsqueeze(0)
+        projected = self.project(torch.cat((core, right), dim=0)).unsqueeze(0)
         cache = state.cache if use_cache else projected[:, :0]
         sequence = torch.cat((cache, state.fifo, projected), dim=1)
         mask = torch.ones(sequence.shape[:2], dtype=torch.bool, device=sequence.device)
@@ -192,9 +200,13 @@ class SharedHead(nn.Module):
         return torch.cat(outputs, dim=0)
 
 
-def build_head(config: StreamConfig, *, checkpoint: str | None, device: str) -> SharedHead:
+def build_head(
+    config: StreamConfig, *, checkpoint: str | None, device: str, adapter_norm: bool = False
+) -> SharedHead:
     if checkpoint is None:
-        return SharedHead(FixtureTransformer(), SpeakerClassifier(), config).to(device)
+        return SharedHead(
+            FixtureTransformer(), SpeakerClassifier(), config, adapter_norm=adapter_norm
+        ).to(device)
 
     from copy import deepcopy
 
@@ -223,4 +235,6 @@ def build_head(config: StreamConfig, *, checkpoint: str | None, device: str) -> 
     modules.spkcache_update_period = config.update
     modules._check_streaming_parameters()
     modules.eval().to(device)
-    return SharedHead(transformer, classifier, config, native_cache=modules).to(device)
+    return SharedHead(
+        transformer, classifier, config, native_cache=modules, adapter_norm=adapter_norm
+    ).to(device)

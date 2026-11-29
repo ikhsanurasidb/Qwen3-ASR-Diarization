@@ -27,6 +27,8 @@ from qwen3_asr_diarization.head_diagnostics import CollapseMonitor, capture_stag
 from qwen3_asr_diarization.head_diagnostics import summarize as summarize_stages
 from qwen3_asr_diarization.model_adapters import AudioBlock, FeatureEncoder, Transcript, wav_blocks
 from qwen3_asr_diarization.shared_head import SharedHead, StreamConfig, build_head, grid_average
+from qwen3_asr_diarization.speaker_geometry import pair_auc, supcon_loss
+from qwen3_asr_diarization.speaker_probe import SpeakerFrames
 
 VARIANTS = {
     "block08": (8,),
@@ -34,7 +36,11 @@ VARIANTS = {
     "block24": (24,),
     "weighted": (8, 12, 16, 20, 24),
 }
-HEAD_RECIPE = "nemo-streaming-v3"
+HEAD_RECIPE = "nemo-streaming-v4"
+# Stage 0 of v4 trains only the adapter with a speaker-contrastive loss (one window per
+# update); the probe found this lifts 1 s same/different-speaker AUC from ~0.61 to ~0.77.
+CONTRASTIVE_LR = 1e-3
+CONTRASTIVE_TEMPERATURE = 0.1
 # Base learning rates; the schedule scales them. The pretrained head moves slowly so it is
 # not rewritten while the new adapter is still learning to feed it.
 LEARNING_RATES = {"adapter": 3e-4, "representation": 3e-4, "head": 5e-5}
@@ -215,6 +221,28 @@ def feature_statistics(
     return mean.float(), torch.maximum(std, floor).clamp_min(1e-6).float()
 
 
+def window_speaker_frames(target: Tensor, mask: Tensor) -> SpeakerFrames | None:
+    """Frames of a training window where exactly one slot is active, labelled by slot."""
+    single = mask & (target.sum(1) == 1)
+    index = torch.nonzero(single).squeeze(1)
+    if len(index) < 32:
+        return None
+    label = target[index].argmax(1)
+    if len(label.unique()) < 2:
+        return None
+    return SpeakerFrames(("slot", "slot"), index.cpu(), label.cpu())
+
+
+def contrastive_term(
+    model: TrainableDiarizer, features: Tensor, speakers: SpeakerFrames, frames: int
+) -> Tensor:
+    """Supervised contrastive loss on the adapter output of sampled single-speaker frames."""
+    positions = torch.randperm(len(speakers.index))[:frames]
+    embeddings = model.head.project(features[speakers.index[positions].to(features.device)])
+    labels = speakers.label[positions].to(embeddings.device)
+    return supcon_loss(embeddings, labels, CONTRASTIVE_TEMPERATURE)
+
+
 def schedule(update: int, *, warmup: int, total: int, floor: float = 0.1) -> float:
     """Linear warmup, then cosine decay to `floor` of the base rate at `total` updates."""
     warm = min(1.0, update / max(1, warmup))
@@ -255,7 +283,10 @@ def restore_head(
     ):
         raise ContractError("checkpoint mode or NeMo base differs from the requested runtime")
     head = build_head(
-        StreamConfig(**config["stream"]), checkpoint=str(nemo) if nemo else None, device=device
+        StreamConfig(**config["stream"]),
+        checkpoint=str(nemo) if nemo else None,
+        device=device,
+        adapter_norm=config.get("adapter_norm", False),
     )
     model = TrainableDiarizer(config["variant"], head)
     weights = dict(state["model"])
@@ -293,11 +324,19 @@ def train(
     clip_norm: float = 1.0,
     norm_windows: int = 32,
     collapse_stop: bool = True,
+    contrastive_updates: int = 1500,
+    contrastive_weight: float = 0.2,
+    contrastive_frames: int = 768,
+    adapter_norm: bool = True,
 ) -> list[dict[str, Any]]:
     """Train the adapter (and, after freeze_updates, the pretrained head) on Qwen features.
 
-    The learning-rate schedule runs over total_updates (default: this run's updates), so a
-    run split into several resumes keeps one schedule when every part passes the same total.
+    Updates are counted globally. The first `contrastive_updates` (stage 0) train only the
+    adapter with a speaker-contrastive loss, one window each. The diarization updates that
+    follow keep the contrastive loss as an auxiliary term with `contrastive_weight`; the
+    head stays frozen for their first `freeze_updates`, and the learning-rate schedule spans
+    the diarization updates up to `total_updates` (default: this run's updates), so a run
+    split into resumes keeps one schedule when every part passes the same total.
     """
     if min(updates, accumulation) <= 0:
         raise ContractError("updates and accumulation must be positive")
@@ -306,6 +345,10 @@ def train(
         raise ContractError("schedule settings must be non-negative and total_updates positive")
     if clip_norm <= 0:
         raise ContractError("clip_norm must be positive")
+    if contrastive_updates < 0 or contrastive_weight < 0 or contrastive_frames < 32:
+        raise ContractError("invalid contrastive settings")
+    if total_updates <= contrastive_updates:
+        raise ContractError("total_updates must exceed contrastive_updates")
     if checkpoint.exists() and not resume:
         raise ContractError("checkpoint already exists; use --resume or choose a new file")
     torch.manual_seed(seed)
@@ -348,7 +391,14 @@ def train(
         # v2: cache/FIFO embeddings keep gradients and NeMo reorders cached speakers.
         # v3: per-channel input standardisation, adapter-only warmup with the head frozen,
         # warmup + cosine learning rate, gradient clipping and a collapse alarm.
+        # v4: LayerNorm before the adapter, a speaker-contrastive stage 0 and an auxiliary
+        # contrastive loss during diarization training.
         "head_recipe": HEAD_RECIPE,
+        "adapter_norm": adapter_norm,
+        "contrastive_updates": contrastive_updates,
+        "contrastive_weight": contrastive_weight,
+        "contrastive_frames": contrastive_frames,
+        "contrastive_lr": CONTRASTIVE_LR,
         "freeze_updates": freeze_updates,
         "warmup_updates": warmup_updates,
         "total_updates": total_updates,
@@ -383,7 +433,12 @@ def train(
                 f"different: {', '.join(changed)}"
             )
     else:
-        head = build_head(stream, checkpoint=str(nemo) if nemo else None, device=device)
+        head = build_head(
+            stream,
+            checkpoint=str(nemo) if nemo else None,
+            device=device,
+            adapter_norm=adapter_norm,
+        )
         model = TrainableDiarizer(variant, head)
         if norm_windows:
             started = time.monotonic()
@@ -398,15 +453,19 @@ def train(
                 flush=True,
             )
     head_parameters = [*model.head.transformer.parameters(), *model.head.classifier.parameters()]
-    optimizer = torch.optim.AdamW(
-        [
-            {"name": "adapter", "params": model.head.adapter.parameters()},
-            {"name": "head", "params": model.head.transformer.parameters()},
-            {"name": "head", "params": model.head.classifier.parameters()},
-            {"name": "representation", "params": model.representation.parameters()},
-        ],
-        lr=LEARNING_RATES["adapter"],
-    )
+    groups: list[dict[str, Any]] = [
+        {
+            "name": "adapter",
+            "params": [
+                *model.head.adapter_norm.parameters(),
+                *model.head.adapter.parameters(),
+            ],
+        },
+        {"name": "head", "params": model.head.transformer.parameters()},
+        {"name": "head", "params": model.head.classifier.parameters()},
+        {"name": "representation", "params": model.representation.parameters()},
+    ]
+    optimizer = torch.optim.AdamW(groups, lr=LEARNING_RATES["adapter"])
     model.train()
     cursor = 0
     start_update = 0
@@ -416,26 +475,40 @@ def train(
         if device.startswith("cuda") and state.get("cuda_rng") is not None:
             torch.cuda.set_rng_state(state["cuda_rng"], device)
         cursor, start_update = state["cursor"], state["update"]
-    monitor = CollapseMonitor(after=freeze_updates)
+    monitor = CollapseMonitor(after=contrastive_updates + freeze_updates)
     reports = []
     for update in range(start_update + 1, start_update + updates + 1):
         if stop_requested is not None and stop_requested():
             break
-        # Adapter-only warmup: the pretrained transformer and classifier stay fixed until
-        # the new adapter produces inputs they can use (gradients still flow through them).
-        frozen = update <= freeze_updates
+        contrastive_stage = update <= contrastive_updates
+        step_in_stage = update - (0 if contrastive_stage else contrastive_updates)
+        # Stage 0 and the first diarization updates keep the pretrained transformer and
+        # classifier fixed (gradients still flow through them to the adapter).
+        frozen = contrastive_stage or step_in_stage <= freeze_updates
         for parameter in head_parameters:
             parameter.requires_grad_(not frozen)
-        factor = schedule(update, warmup=warmup_updates, total=total_updates)
-        for group in optimizer.param_groups:
-            group["lr"] = LEARNING_RATES[group["name"]] * factor
+        if contrastive_stage:
+            factor = min(1.0, update / max(1, warmup_updates))
+            for group in optimizer.param_groups:
+                group["lr"] = CONTRASTIVE_LR * factor if group["name"] != "head" else 0.0
+        else:
+            factor = schedule(
+                step_in_stage,
+                warmup=warmup_updates,
+                total=total_updates - contrastive_updates,
+            )
+            for group in optimizer.param_groups:
+                group["lr"] = LEARNING_RATES[group["name"]] * factor
         optimizer.zero_grad(set_to_none=True)
         denominator = 0
         loss_sum = 0.0
+        contrastive_sum = 0.0
+        contrastive_count = 0
         diagnostics: dict[str, Any] = {}
         if device.startswith("cuda"):
             torch.cuda.reset_peak_memory_stats(device)
-        for step in range(accumulation):
+        windows_this_update = 1 if contrastive_stage else accumulation
+        for step in range(windows_this_update):
             window = windows[cursor % len(windows)]
             cursor += 1
             first = window.offset_sample
@@ -446,20 +519,43 @@ def train(
                 window.targets[: len(features)], dtype=torch.float32, device=device
             )
             mask = torch.tensor(window.mask[: len(features)], dtype=torch.bool, device=device)
-            if step == accumulation - 1:
-                # Measure the last window of each update at every head stage.
-                with capture_stages(model.head) as capture:
-                    logits = model.head(features)
-                diagnostics = summarize_stages(capture, logits.sigmoid(), target, mask)
-                diagnostics["input"] = spread(features)
+            speakers = window_speaker_frames(target, mask)
+            last = step == windows_this_update - 1
+            contrastive = None
+            if speakers is not None and (contrastive_stage or contrastive_weight > 0):
+                contrastive = contrastive_term(model, features, speakers, contrastive_frames)
+                contrastive_sum += float(contrastive.detach())
+                contrastive_count += 1
+            if contrastive_stage:
+                if contrastive is not None:
+                    contrastive.backward()
+                    denominator += 1
             else:
-                logits = model.head(features)
-            loss, valid = masked_bce(logits, target, mask)
-            if valid:
-                loss.backward()
-                denominator += valid
-                loss_sum += float(loss.detach().item())
+                if last:
+                    # Measure the last window of each update at every head stage.
+                    with capture_stages(model.head) as capture:
+                        logits = model.head(features)
+                    diagnostics = summarize_stages(capture, logits.sigmoid(), target, mask)
+                    diagnostics["input"] = spread(features)
+                else:
+                    logits = model.head(features)
+                loss, valid = masked_bce(logits, target, mask)
+                bce = float(loss.detach().item())
+                if contrastive is not None:
+                    # Gradients are divided by the BCE denominator below, so scale the
+                    # per-frame contrastive mean to carry `contrastive_weight` of it.
+                    loss = loss + contrastive_weight * valid * contrastive
+                if valid:
+                    loss.backward()
+                    denominator += valid
+                    loss_sum += bce
+            if last and speakers is not None:
+                with torch.no_grad():
+                    projected = model.head.project(features)
+                diagnostics["adapter_pair_auc"] = pair_auc(projected, speakers)
         if not denominator:
+            if contrastive_stage:
+                continue  # no window with two single-speaker voices; nothing to learn
             raise ContractError("training update has no valid targets")
         parameters = {
             name: parameter
@@ -477,11 +573,17 @@ def train(
                 parameter.grad.div_(denominator)
         grad_norm = float(torch.nn.utils.clip_grad_norm_(list(parameters.values()), clip_norm))
         optimizer.step()
-        stop_reason, warning = monitor.update(update, diagnostics)
+        stop_reason, warning = (
+            (None, None) if contrastive_stage else monitor.update(update, diagnostics)
+        )
         reports.append(
             {
                 "update": update,
-                "loss": loss_sum / denominator,
+                "stage": "contrastive" if contrastive_stage else "diarization",
+                "loss": loss_sum / denominator if not contrastive_stage else None,
+                "contrastive_loss": contrastive_sum / contrastive_count
+                if contrastive_count
+                else None,
                 "valid_targets": denominator,
                 "gradient_groups": sorted({".".join(name.split(".")[:2]) for name in parameters}),
                 "peak_vram_bytes": torch.cuda.max_memory_allocated(device)
