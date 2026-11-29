@@ -621,13 +621,16 @@ class TeacherSmoke:
         freeze_updates: int = 100,
         warmup_updates: int = 50,
         total_updates: int | None = None,
-        contrastive_updates: int = 1500,
+        contrastive_updates: int = 3000,
         contrastive_weight: float = 0.2,
+        adapter_kind: str = "dwconv",
     ) -> dict[str, Any]:
         # Store the effective schedule horizon so a resume can pass exactly the same one.
         total_updates = total_updates or updates
         if min(freeze_updates, warmup_updates, contrastive_updates) < 0 or total_updates < 1:
             raise ValueError("Jadwal training tidak valid.")
+        if adapter_kind not in {"linear", "dwconv"}:
+            raise ValueError("Jenis adapter tidak dikenal.")
         if contrastive_weight < 0:
             raise ValueError("Bobot kontrastif tidak boleh negatif.")
         if mode != "resume" and total_updates <= contrastive_updates:
@@ -687,6 +690,7 @@ class TeacherSmoke:
                 total_updates = parent.get("total_updates", total_updates)
                 contrastive_updates = parent.get("contrastive_updates", 0)
                 contrastive_weight = parent.get("contrastive_weight", 0.0)
+                adapter_kind = parent.get("adapter_kind", "linear")
             destination = self.runs / f"training-{episode}-{uuid4().hex[:12]}"
             destination.mkdir(parents=True, exist_ok=False)
             if mode == "teacher-corpus":
@@ -728,6 +732,7 @@ class TeacherSmoke:
                     "total_updates": total_updates,
                     "contrastive_updates": contrastive_updates,
                     "contrastive_weight": contrastive_weight,
+                    "adapter_kind": adapter_kind,
                 },
             )
 
@@ -910,6 +915,8 @@ class TeacherSmoke:
                         str(state.get("contrastive_updates", 0)),
                         "--contrastive-weight",
                         str(state.get("contrastive_weight", 0.0)),
+                        "--adapter-kind",
+                        state.get("adapter_kind", "linear"),
                     )
                     if "total_updates" in state
                     else ()

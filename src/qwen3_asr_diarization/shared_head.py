@@ -54,6 +54,39 @@ class StreamState:
     cache: Tensor
     next_frame: int = 0
     native: Any = None
+    # Last adapter frames before the temporal conv, so a dwconv adapter sees the same left
+    # neighbours across chunk boundaries as it would over the whole grid.
+    adapter_tail: Tensor | None = None
+
+
+ADAPTER_KINDS = ("linear", "dwconv")
+
+
+class TemporalSmoothing(nn.Module):
+    """Residual depthwise temporal conv over 192-d adapter frames (the "dwconv" adapter).
+
+    Zero padding at the stream edges, `left` frames from the previous chunk in between, so
+    chunked streaming with a right context of at least kernel // 2 frames reproduces the
+    whole-grid result exactly.
+    """
+
+    def __init__(self, width: int = 192, kernel: int = 9, dropout: float = 0.1) -> None:
+        super().__init__()
+        if kernel % 2 == 0:
+            raise ValueError("temporal kernel must be odd")
+        self.pad = kernel // 2
+        self.conv = nn.Conv1d(width, width, kernel, groups=width)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, values: Tensor, left: Tensor | None = None) -> Tensor:
+        """(frames, width) -> (frames, width); `left` holds earlier frames, newest last."""
+        before = values.new_zeros((self.pad, values.shape[1]))
+        if left is not None and len(left):
+            left = left[-self.pad :]
+            before = torch.cat((before[: self.pad - len(left)], left))
+        padded = torch.cat((before, values, values.new_zeros((self.pad, values.shape[1]))))
+        smoothed = self.conv(self.dropout(padded).T.unsqueeze(0)).squeeze(0).T
+        return values + smoothed
 
 
 class FixtureTransformer(nn.Module):
@@ -91,12 +124,16 @@ class SharedHead(nn.Module):
         *,
         native_cache: Any = None,
         adapter_norm: bool = False,
+        adapter_kind: str = "linear",
     ) -> None:
         super().__init__()
+        if adapter_kind not in ADAPTER_KINDS:
+            raise ContractError(f"adapter kind must be one of {ADAPTER_KINDS}")
         # Recipe v4 puts a LayerNorm before the adapter (the shape the speaker-contrastive
         # probe validated). Identity keeps the state dict of earlier checkpoints unchanged.
         self.adapter_norm: nn.Module = nn.LayerNorm(1024) if adapter_norm else nn.Identity()
         self.adapter = nn.Linear(1024, 192)
+        self.adapter_temporal = TemporalSmoothing() if adapter_kind == "dwconv" else None
         self.transformer = transformer
         self.classifier = classifier
         self.config = config
@@ -111,9 +148,15 @@ class SharedHead(nn.Module):
             self.native_cache.train(mode)
         return self
 
-    def project(self, values: Tensor) -> Tensor:
-        """Qwen feature frames (..., 1024) -> head embeddings (..., 192)."""
-        return self.adapter(self.adapter_norm(values))
+    def project(self, values: Tensor, left: Tensor | None = None) -> Tensor:
+        """Contiguous Qwen feature frames (T, 1024) -> head embeddings (T, 192).
+
+        `left` are earlier pre-temporal adapter frames (see StreamState.adapter_tail).
+        """
+        base = self.adapter(self.adapter_norm(values))
+        if self.adapter_temporal is None:
+            return base
+        return self.adapter_temporal(base, left)
 
     def initial_state(self, example: Tensor, use_cache: bool) -> StreamState:
         empty = example.new_zeros((1, 0, 192))
@@ -133,7 +176,15 @@ class SharedHead(nn.Module):
         if not 0 < len(core) <= self.config.core or len(right) > self.config.right:
             raise ContractError("core or right context is outside streaming config")
 
-        projected = self.project(torch.cat((core, right), dim=0)).unsqueeze(0)
+        frames = torch.cat((core, right), dim=0)
+        tail = None
+        if self.adapter_temporal is None:
+            projected = self.project(frames).unsqueeze(0)
+        else:
+            base = self.adapter(self.adapter_norm(frames))
+            projected = self.adapter_temporal(base, state.adapter_tail).unsqueeze(0)
+            previous = state.adapter_tail if state.adapter_tail is not None else base[:0]
+            tail = torch.cat((previous, base[: len(core)]))[-self.adapter_temporal.pad :]
         cache = state.cache if use_cache else projected[:, :0]
         sequence = torch.cat((cache, state.fifo, projected), dim=1)
         mask = torch.ones(sequence.shape[:2], dtype=torch.bool, device=sequence.device)
@@ -171,7 +222,7 @@ class SharedHead(nn.Module):
                 cache = torch.cat((cache, fifo[:, :popped]), dim=1)[:, -self.config.cache :]
             fifo = fifo[:, popped:]
             native = None
-        next_state = StreamState(fifo, cache, state.next_frame + len(core), native)
+        next_state = StreamState(fifo, cache, state.next_frame + len(core), native, tail)
 
         trace = {
             "first_frame": state.next_frame,
@@ -201,11 +252,20 @@ class SharedHead(nn.Module):
 
 
 def build_head(
-    config: StreamConfig, *, checkpoint: str | None, device: str, adapter_norm: bool = False
+    config: StreamConfig,
+    *,
+    checkpoint: str | None,
+    device: str,
+    adapter_norm: bool = False,
+    adapter_kind: str = "linear",
 ) -> SharedHead:
     if checkpoint is None:
         return SharedHead(
-            FixtureTransformer(), SpeakerClassifier(), config, adapter_norm=adapter_norm
+            FixtureTransformer(),
+            SpeakerClassifier(),
+            config,
+            adapter_norm=adapter_norm,
+            adapter_kind=adapter_kind,
         ).to(device)
 
     from copy import deepcopy
@@ -236,5 +296,10 @@ def build_head(
     modules._check_streaming_parameters()
     modules.eval().to(device)
     return SharedHead(
-        transformer, classifier, config, native_cache=modules, adapter_norm=adapter_norm
+        transformer,
+        classifier,
+        config,
+        native_cache=modules,
+        adapter_norm=adapter_norm,
+        adapter_kind=adapter_kind,
     ).to(device)

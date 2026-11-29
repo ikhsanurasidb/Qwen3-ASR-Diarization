@@ -128,7 +128,7 @@ class RecipeTests(unittest.TestCase):
             self.assertGreater(stage0["contrastive_loss"], 0)
             self.assertEqual(
                 [g for g in stage0["gradient_groups"] if g.startswith("head.")],
-                ["head.adapter", "head.adapter_norm"],
+                ["head.adapter", "head.adapter_norm", "head.adapter_temporal"],
             )
             self.assertIn("adapter_pair_auc", stage0["diagnostics"])
             # Diarization keeps the auxiliary contrastive term; the head joins after freezing.
@@ -146,6 +146,7 @@ class RecipeTests(unittest.TestCase):
             state = torch.load(checkpoint, map_location="cpu", weights_only=True)
             self.assertEqual(state["config"]["head_recipe"], HEAD_RECIPE)
             self.assertIn("head.adapter_norm.weight", state["model"])
+            self.assertIn("head.adapter_temporal.conv.weight", state["model"])
             mean = state["model"]["representation.mean"]
             self.assertEqual(tuple(mean.shape), (5, 1024))
             self.assertGreater(float(mean.abs().sum()), 0)  # statistics were measured
@@ -160,13 +161,47 @@ class RecipeTests(unittest.TestCase):
             # still load for inference.
             state["model"].pop("representation.mean")
             state["model"].pop("representation.std")
-            for key in ("head.adapter_norm.weight", "head.adapter_norm.bias"):
+            for key in [
+                k for k in state["model"] if "adapter_norm" in k or "adapter_temporal" in k
+            ]:
                 state["model"].pop(key)
             state["config"]["adapter_norm"] = False
+            state["config"].pop("adapter_kind")
             torch.save(state, root / "old.pt")
             model, _ = restore_head(root / "old.pt", device="cpu", nemo=None, fixture=True)
             self.assertEqual(float(model.representation.std.min()), 1.0)
             self.assertIsInstance(model.head.adapter_norm, torch.nn.Identity)
+            self.assertIsNone(model.head.adapter_temporal)
+
+    def test_dwconv_streaming_matches_the_whole_grid(self) -> None:
+        import torch
+
+        from qwen3_asr_diarization.shared_head import StreamConfig, build_head
+
+        torch.manual_seed(1)
+        config = StreamConfig(core=8, right=4, fifo=8, update=4, cache=8)  # right >= pad
+        head = build_head(
+            config, checkpoint=None, device="cpu", adapter_norm=True, adapter_kind="dwconv"
+        ).eval()
+        torch.nn.init.normal_(head.adapter_temporal.conv.weight)
+        grid = torch.randn(45, 1024)  # several chunks and a short last one
+        captured = []
+        handle = head.adapter_temporal.register_forward_hook(
+            lambda _m, inputs, output: captured.append(output[: len(inputs[0])])
+        )
+        with torch.no_grad():
+            head(grid)
+            handle.remove()
+            whole = head.project(grid)
+        cores = [out[: min(8, 45 - 8 * i)] for i, out in enumerate(captured)]
+        self.assertTrue(torch.allclose(torch.cat(cores), whole, atol=1e-5))
+
+    def test_reports_replace_non_finite_numbers(self) -> None:
+        from qwen3_asr_diarization.training import json_safe
+
+        report = json_safe({"a": float("nan"), "b": [1.0, float("inf")], "c": (2, "x")})
+        self.assertEqual(report, {"a": None, "b": [1.0, None], "c": [2, "x"]})
+        json.dumps(report, allow_nan=False)
 
     def test_collapse_monitor_stops_on_a_flat_output_and_warns_on_one_speaker(self) -> None:
         from qwen3_asr_diarization.head_diagnostics import CollapseMonitor

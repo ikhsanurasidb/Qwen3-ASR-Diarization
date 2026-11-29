@@ -55,7 +55,7 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument(
         "--contrastive-updates",
         type=int,
-        default=1500,
+        default=3000,
         help="Stage 0: adapter-only speaker-contrastive updates (one window each) before "
         "diarization; counted in --updates and --total-updates.",
     )
@@ -68,6 +68,12 @@ def add_experiment_commands(commands: argparse._SubParsersAction) -> None:
     train.add_argument("--contrastive-frames", type=int, default=768)
     train.add_argument(
         "--no-adapter-norm", action="store_true", help="Omit the LayerNorm before the adapter."
+    )
+    train.add_argument(
+        "--adapter-kind",
+        choices=("linear", "dwconv"),
+        default="dwconv",
+        help="dwconv adds a residual depthwise temporal conv (9 frames) after the linear map.",
     )
     train.add_argument(
         "--no-collapse-stop",
@@ -254,6 +260,7 @@ def run_training_command(args: argparse.Namespace) -> int:
             contrastive_weight=args.contrastive_weight,
             contrastive_frames=args.contrastive_frames,
             adapter_norm=not args.no_adapter_norm,
+            adapter_kind=args.adapter_kind,
             stop_requested=(lambda: args.stop_file is not None and args.stop_file.is_file()),
         )
         print(json.dumps({"checkpoint": str(args.checkpoint), "updates": reports}, indent=2))

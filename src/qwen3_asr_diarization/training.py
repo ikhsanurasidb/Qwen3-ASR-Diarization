@@ -238,9 +238,21 @@ def contrastive_term(
 ) -> Tensor:
     """Supervised contrastive loss on the adapter output of sampled single-speaker frames."""
     positions = torch.randperm(len(speakers.index))[:frames]
-    embeddings = model.head.project(features[speakers.index[positions].to(features.device)])
+    # Project the whole contiguous window first: a temporal adapter needs real neighbours.
+    embeddings = model.head.project(features)[speakers.index[positions].to(features.device)]
     labels = speakers.label[positions].to(embeddings.device)
     return supcon_loss(embeddings, labels, CONTRASTIVE_TEMPERATURE)
+
+
+def json_safe(value: Any) -> Any:
+    """Replace NaN/inf (e.g. a pair AUC on a window without comparable pairs) with None."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(item) for item in value]
+    return value
 
 
 def schedule(update: int, *, warmup: int, total: int, floor: float = 0.1) -> float:
@@ -287,6 +299,7 @@ def restore_head(
         checkpoint=str(nemo) if nemo else None,
         device=device,
         adapter_norm=config.get("adapter_norm", False),
+        adapter_kind=config.get("adapter_kind", "linear"),
     )
     model = TrainableDiarizer(config["variant"], head)
     weights = dict(state["model"])
@@ -324,10 +337,11 @@ def train(
     clip_norm: float = 1.0,
     norm_windows: int = 32,
     collapse_stop: bool = True,
-    contrastive_updates: int = 1500,
+    contrastive_updates: int = 3000,
     contrastive_weight: float = 0.2,
     contrastive_frames: int = 768,
     adapter_norm: bool = True,
+    adapter_kind: str = "dwconv",
 ) -> list[dict[str, Any]]:
     """Train the adapter (and, after freeze_updates, the pretrained head) on Qwen features.
 
@@ -395,6 +409,7 @@ def train(
         # contrastive loss during diarization training.
         "head_recipe": HEAD_RECIPE,
         "adapter_norm": adapter_norm,
+        "adapter_kind": adapter_kind,
         "contrastive_updates": contrastive_updates,
         "contrastive_weight": contrastive_weight,
         "contrastive_frames": contrastive_frames,
@@ -438,6 +453,7 @@ def train(
             checkpoint=str(nemo) if nemo else None,
             device=device,
             adapter_norm=adapter_norm,
+            adapter_kind=adapter_kind,
         )
         model = TrainableDiarizer(variant, head)
         if norm_windows:
@@ -459,6 +475,11 @@ def train(
             "params": [
                 *model.head.adapter_norm.parameters(),
                 *model.head.adapter.parameters(),
+                *(
+                    model.head.adapter_temporal.parameters()
+                    if model.head.adapter_temporal is not None
+                    else ()
+                ),
             ],
         },
         {"name": "head", "params": model.head.transformer.parameters()},
@@ -577,29 +598,36 @@ def train(
             (None, None) if contrastive_stage else monitor.update(update, diagnostics)
         )
         reports.append(
-            {
-                "update": update,
-                "stage": "contrastive" if contrastive_stage else "diarization",
-                "loss": loss_sum / denominator if not contrastive_stage else None,
-                "contrastive_loss": contrastive_sum / contrastive_count
-                if contrastive_count
-                else None,
-                "valid_targets": denominator,
-                "gradient_groups": sorted({".".join(name.split(".")[:2]) for name in parameters}),
-                "peak_vram_bytes": torch.cuda.max_memory_allocated(device)
-                if device.startswith("cuda")
-                else None,
-                "variant": variant,
-                "mixture_weights": model.representation.weights.detach().softmax(0).cpu().tolist()
-                if model.representation.weights is not None
-                else None,
-                "head_frozen": frozen,
-                "lr_factor": factor,
-                "grad_norm": grad_norm,
-                "diagnostics": diagnostics,
-                "warning": warning,
-                "alarm": stop_reason if collapse_stop else None,
-            }
+            json_safe(
+                {
+                    "update": update,
+                    "stage": "contrastive" if contrastive_stage else "diarization",
+                    "loss": loss_sum / denominator if not contrastive_stage else None,
+                    "contrastive_loss": contrastive_sum / contrastive_count
+                    if contrastive_count
+                    else None,
+                    "valid_targets": denominator,
+                    "gradient_groups": sorted(
+                        {".".join(name.split(".")[:2]) for name in parameters}
+                    ),
+                    "peak_vram_bytes": torch.cuda.max_memory_allocated(device)
+                    if device.startswith("cuda")
+                    else None,
+                    "variant": variant,
+                    "mixture_weights": model.representation.weights.detach()
+                    .softmax(0)
+                    .cpu()
+                    .tolist()
+                    if model.representation.weights is not None
+                    else None,
+                    "head_frozen": frozen,
+                    "lr_factor": factor,
+                    "grad_norm": grad_norm,
+                    "diagnostics": diagnostics,
+                    "warning": warning,
+                    "alarm": stop_reason if collapse_stop else None,
+                }
+            )
         )
         _save_checkpoint(
             checkpoint,

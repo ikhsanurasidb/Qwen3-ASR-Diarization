@@ -360,8 +360,9 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
         freeze_updates: int = Query(100, ge=0),
         warmup_updates: int = Query(50, ge=0),
         total_updates: int | None = Query(None, ge=1),
-        contrastive_updates: int = Query(1500, ge=0),
+        contrastive_updates: int = Query(3000, ge=0),
         contrastive_weight: float = Query(0.2, ge=0),
+        adapter_kind: Literal["linear", "dwconv"] = "dwconv",
         x_ingest_ui: str | None = Header(None),
     ) -> dict[str, Any]:
         if x_ingest_ui != "1":
@@ -379,6 +380,7 @@ def create_app(root: Path, runs: Path = Path("runs")) -> FastAPI:
                 total_updates,
                 contrastive_updates,
                 contrastive_weight,
+                adapter_kind,
             )
         except (OSError, ValueError) as exc:
             raise HTTPException(409, str(exc)) from exc

@@ -62,7 +62,8 @@ def capture_stages(head: SharedHead) -> Iterator[StageCapture]:
         capture.new_frames = output.shape[-2]
         capture.add("adapter", output)
 
-    handles.append(head.adapter.register_forward_hook(adapter_hook))
+    adapter_output = head.adapter_temporal if head.adapter_temporal is not None else head.adapter
+    handles.append(adapter_output.register_forward_hook(adapter_hook))
     layers = getattr(head.transformer, "layers", None)
     if layers is None:  # fixture transformer
         layers = [head.transformer]
