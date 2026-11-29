@@ -88,7 +88,7 @@
       <label id="contrastive_updates-field" title="Tahap 0: hanya adapter yang dilatih dengan loss kontrastif speaker, satu window per update. Ikut dihitung dalam Jumlah update.">Tahap kontrastif (update)<input id="contrastive_updates" type="number" min="0" step="1" value="3000" required></label>
       <label id="adapter_kind-field" title="dwconv: adapter linear + konvolusi temporal depthwise 9 frame (±320 ms). Probe: pair AUC per frame 0,65 vs 0,57 untuk linear.">Adapter<select id="adapter_kind"><option value="dwconv" selected>dwconv</option><option value="linear">linear</option></select></label>
       <label id="contrastive_weight-field" title="Bobot loss kontrastif tambahan selama training diarization (0 = mati).">Bobot kontrastif<input id="contrastive_weight" type="number" min="0" step="any" value="0.2" required></label>
-      <label id="head_lr-field" title="Learning rate transformer + classifier pretrained. Kosong = 5e-5.">LR head<input id="head_lr" type="number" min="0" step="any" placeholder="5e-5"></label>
+      <label id="head_lr-field" title="Learning rate transformer + classifier pretrained. Kosong = 5e-5.">LR head<input id="head_lr" type="text" inputmode="decimal" autocomplete="off" pattern="\s*[0-9]*[.,]?[0-9]+([eE][+\-]?[0-9]+)?\s*" placeholder="5e-5 atau 0.0002"></label>
       <label id="total_updates-field">Total update jadwal LR<input id="total_updates" type="number" min="1" step="1" placeholder="= jumlah update"></label>
       <label id="seed-field">Seed<input id="seed" type="number" step="1" value="19" required></label>
       <label id="init_from-field" class="wide" title="Run baru dimulai dari bobot dan statistik input checkpoint ini (optimizer dan jadwal LR baru). Varian dan adapter mengikuti checkpoint.">Mulai dari checkpoint<select id="init_from"><option value="">Tidak (head pretrained NeMo)</option></select></label>
@@ -332,7 +332,7 @@
     const query = new URLSearchParams(Object.fromEntries(
       ["mode", "source", "variant", "updates", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates", "contrastive_updates", "contrastive_weight", "adapter_kind", "head_lr", "init_from"]
         .filter(id => !$(id).disabled)
-        .map(id => [id, $(id).value]).filter(([, value]) => value !== "")
+        .map(id => [id, id === "head_lr" ? $(id).value.trim().replace(",", ".") : $(id).value]).filter(([, value]) => value !== "")
     ));
     pending = true;
     render();
