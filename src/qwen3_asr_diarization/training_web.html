@@ -85,6 +85,8 @@
       <label id="accumulation-field">Akumulasi gradien<input id="accumulation" type="number" min="1" step="1" value="1" required></label>
       <label id="freeze_updates-field" title="Selama update ini hanya adapter yang dilatih; transformer dan classifier pretrained dibekukan.">Head beku (update)<input id="freeze_updates" type="number" min="0" step="1" value="100" required></label>
       <label id="warmup_updates-field">Warmup LR (update)<input id="warmup_updates" type="number" min="0" step="1" value="50" required></label>
+      <label id="contrastive_updates-field" title="Tahap 0: hanya adapter yang dilatih dengan loss kontrastif speaker, satu window per update. Ikut dihitung dalam Jumlah update.">Tahap kontrastif (update)<input id="contrastive_updates" type="number" min="0" step="1" value="1500" required></label>
+      <label id="contrastive_weight-field" title="Bobot loss kontrastif tambahan selama training diarization (0 = mati).">Bobot kontrastif<input id="contrastive_weight" type="number" min="0" step="any" value="0.2" required></label>
       <label id="total_updates-field">Total update jadwal LR<input id="total_updates" type="number" min="1" step="1" placeholder="= jumlah update"></label>
       <label id="seed-field">Seed<input id="seed" type="number" step="1" value="19" required></label>
       <label id="source-field" class="wide"><span id="source-label">Draf teacher</span><select id="source"><option value="">Pilih draf</option></select></label>
@@ -167,7 +169,7 @@
     }
     $("source-label").textContent = resume ? "Run dengan checkpoint" : "Draf teacher";
     $("source-field").hidden = mode === "corpus" || mode === "teacher-corpus";
-    for (const id of ["variant", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates"]) {
+    for (const id of ["variant", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates", "contrastive_updates", "contrastive_weight"]) {
       $(id + "-field").hidden = resume;
       $(id).disabled = resume;
     }
@@ -182,7 +184,7 @@
       mode === "teacher-corpus" ? labeled + " draf teacher train akan digabung ke input run lokal. Mode ini tidak memerlukan data/locked atau train-labels.jsonl; label tetap pseudo-label otomatis. Karena hanya memakai train, loss tidak mengukur performa generalisasi." : "",
       mode === "corpus" && corpus_problems.length ? "Mode ini menunggu berkas H02: manifest, label train, dan split lock." : "",
       resume ? "Jumlah update dihitung sebagai tambahan. Varian, seed, akumulasi, dan jadwal LR mengikuti run asal (hanya run resep v3)." : "",
-      !resume ? "Untuk dilatih per epoch dengan resume, isi Total update jadwal LR dengan total semua epoch (mis. 5 × update per epoch)." : "",
+      !resume ? "Jumlah update = tahap kontrastif + update diarization (mis. 1500 + 2075 = 3575 untuk 5 epoch dengan akumulasi 8). Untuk dilatih per bagian dengan resume, isi Total update jadwal LR dengan total keseluruhan." : "",
       gpu_busy ? "Worker GPU sedang berjalan. Halaman bisa dimuat ulang." : ""
     ].filter(Boolean).join(" ");
 
@@ -219,8 +221,11 @@
       + completed_updates + "/" + run.updates + " update tersimpan" + (run.error ? " · " + run.error : "");
     $("progress").max = run.updates;
     $("progress").value = completed_updates;
-    $("metrics").textContent = latest_update ? "Update " + latest_update.update + " · Loss "
-      + latest_update.loss.toFixed(4) + " · " + latest_update.valid_targets + " target valid"
+    const contrastiveStage = latest_update?.stage === "contrastive";
+    $("metrics").textContent = latest_update ? "Update " + latest_update.update
+      + (contrastiveStage ? " · Tahap kontrastif" : " · Loss " + fixed(latest_update.loss, 4))
+      + (latest_update.contrastive_loss != null ? " · Loss kontrastif " + fixed(latest_update.contrastive_loss, 3) : "")
+      + (contrastiveStage ? "" : " · " + latest_update.valid_targets + " target valid")
       + (latest_update.peak_vram_bytes != null ? " · VRAM " +
         (latest_update.peak_vram_bytes / 1073741824).toFixed(2) + " GiB" : "") : "";
     renderDiagnostics(latest_update);
@@ -240,7 +245,7 @@
     const alarm = update?.alarm || update?.warning;
     $("alarm").hidden = !alarm;
     $("alarm").textContent = alarm ? "⚠ " + alarm : "";
-    $("stages").hidden = !diag;
+    $("stages").hidden = !diag?.adapter;
     $("slots").textContent = "";
     if (!diag) return;
     $("stages").tBodies[0].replaceChildren(...Object.entries(stageNames).filter(([key]) => diag[key]).map(([key, label]) => {
@@ -256,12 +261,21 @@
     const slots = [0, 1, 2, 3].map(i => "SPK" + i + " std " + fixed(diag.prob_std?.[i], 3)
       + " · aktif " + fixed(100 * (diag.pred_active?.[i] ?? NaN), 0) + "%"
       + (diag.target_active ? " (label " + fixed(100 * diag.target_active[i], 0) + "%)" : ""));
+    const pairAuc = diag.adapter_pair_auc != null
+      ? "Pair AUC adapter " + fixed(diag.adapter_pair_auc, 3) + " (NEST ≈ 0,8–0,86)" : "";
+    if (update.stage === "contrastive") {
+      $("slots").textContent = ["Tahap kontrastif: hanya adapter yang dilatih",
+        "LR ×" + fixed(update.lr_factor, 2), "grad norm " + fixed(update.grad_norm, 2), pairAuc]
+        .filter(Boolean).join(" · ");
+      return;
+    }
     $("slots").textContent = [
+      pairAuc,
       update.head_frozen ? "Head beku (warmup adapter)" : "Head ikut dilatih",
       "LR ×" + fixed(update.lr_factor, 2), "grad norm " + fixed(update.grad_norm, 2),
       "ReLU hidup " + fixed(100 * (diag.hidden_alive ?? NaN), 0) + "%",
       ...slots
-    ].join(" · ");
+    ].filter(Boolean).join(" · ");
   }
 
   async function refresh() {
@@ -298,7 +312,7 @@
   $("config").onsubmit = async event => {
     event.preventDefault();
     const query = new URLSearchParams(Object.fromEntries(
-      ["mode", "source", "variant", "updates", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates"]
+      ["mode", "source", "variant", "updates", "accumulation", "seed", "freeze_updates", "warmup_updates", "total_updates", "contrastive_updates", "contrastive_weight"]
         .map(id => [id, $(id).value]).filter(([, value]) => value !== "")
     ));
     pending = true;
