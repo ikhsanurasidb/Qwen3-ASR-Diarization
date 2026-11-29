@@ -184,7 +184,7 @@ def main() -> int:
                 )
             )
             with torch.inference_mode():
-                adapted = adapter_model.head.adapter(mixed)
+                adapted = adapter_model.head.project(mixed)  # LayerNorm + temporal conv too
             values.append(pair_auc(adapted, item["labels"]))
         references[f"trained adapter output ({args.checkpoint.parent.name})"] = values
 
